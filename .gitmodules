@@ -1,0 +1,6 @@
+[submodule "harness/petzold/src"]
+	path = harness/petzold/programming-windows-5th-edition
+	url = https://github.com/yottaawesome/programming-windows-5th-edition.git
+[submodule "harness/prosise/MFC"]
+	path = harness/prosise/MFC
+	url = https://github.com/tslothorst/MFC.git
