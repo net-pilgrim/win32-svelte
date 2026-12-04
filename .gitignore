@@ -1,0 +1,39 @@
+# Screen recordings / media artifacts
+output.gif
+output.webm
+
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+.vercel
+playwright-report
+test-results
+harness/petzold/build
+harness/prosise/build
+harness/prosise/src
+harness/wine/build
+
+# Archive packages (generated in CI as artifacts)
+*.zip
+*.tar.gz
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

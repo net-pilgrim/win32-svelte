@@ -1,0 +1,15 @@
+petzold/build
+prosise/build
+prosise/src
+wine/build
+build/
+bin/
+obj/
+*.wasm
+Debug/
+Release/
+*.suo
+*.sdf
+*.ncb
+*.user
+.vs/

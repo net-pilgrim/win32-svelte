@@ -1,0 +1,230 @@
+import { win32Midi } from "../midi";
+import { PostMessage } from "../kernel.svelte";
+
+export interface MultimediaBridgeContext {
+  memory: WebAssembly.Memory | null;
+  table: WebAssembly.Table | null;
+  nextTimerId: number;
+  timerMap: Map<number, any>;
+  readCString(ptr: number): string;
+  writeCString(ptr: number, str: string, maxLen?: number): number;
+  logStub?(api: string, ...args: any[]): void;
+}
+
+export function createMultimediaImports(ctx: MultimediaBridgeContext) {
+  const log = ctx.logStub || (() => {});
+  const mmImports = {
+    waveOutOpen: (phwo: number, uDeviceID: number, pwfx: number, dwCallback: number, dwInstance: number, fdwOpen: number) => {
+      log("waveOutOpen", phwo, uDeviceID);
+      if (ctx.memory && phwo) {
+        new DataView(ctx.memory.buffer).setUint32(phwo, 1, true);
+      }
+      return 0;
+    },
+    waveOutClose: (hwo: number) => {
+      log("waveOutClose", hwo);
+      return 0;
+    },
+    waveOutPrepareHeader: (hwo: number, pwh: number, cbwh: number) => {
+      if (ctx.memory && pwh) {
+        const view = new DataView(ctx.memory.buffer);
+        const flags = view.getUint32(pwh + 16, true);
+        view.setUint32(pwh + 16, flags | 2 /* WHDR_PREPARED */, true);
+      }
+      return 0;
+    },
+    waveOutUnprepareHeader: (hwo: number, pwh: number, cbwh: number) => {
+      if (ctx.memory && pwh) {
+        const view = new DataView(ctx.memory.buffer);
+        const flags = view.getUint32(pwh + 16, true);
+        view.setUint32(pwh + 16, flags & ~2, true);
+      }
+      return 0;
+    },
+    waveOutWrite: (hwo: number, pwh: number, cbwh: number) => {
+      if (ctx.memory && pwh) {
+        const view = new DataView(ctx.memory.buffer);
+        const flags = view.getUint32(pwh + 16, true);
+        view.setUint32(pwh + 16, flags | 1 /* WHDR_DONE */, true);
+      }
+      return 0;
+    },
+    waveOutPause: (hwo: number) => 0,
+    waveOutRestart: (hwo: number) => 0,
+    waveOutReset: (hwo: number) => 0,
+
+    waveInOpen: (phwi: number, uDeviceID: number, pwfx: number, dwCallback: number, dwInstance: number, fdwOpen: number) => {
+      log("waveInOpen", phwi, uDeviceID);
+      if (ctx.memory && phwi) {
+        new DataView(ctx.memory.buffer).setUint32(phwi, 1, true);
+      }
+      return 0;
+    },
+    waveInClose: (hwi: number) => 0,
+    waveInPrepareHeader: (hwi: number, pwh: number, cbwh: number) => {
+      if (ctx.memory && pwh) {
+        const view = new DataView(ctx.memory.buffer);
+        const flags = view.getUint32(pwh + 16, true);
+        view.setUint32(pwh + 16, flags | 2 /* WHDR_PREPARED */, true);
+      }
+      return 0;
+    },
+    waveInUnprepareHeader: (hwi: number, pwh: number, cbwh: number) => {
+      if (ctx.memory && pwh) {
+        const view = new DataView(ctx.memory.buffer);
+        const flags = view.getUint32(pwh + 16, true);
+        view.setUint32(pwh + 16, flags & ~2, true);
+      }
+      return 0;
+    },
+    waveInAddBuffer: (hwi: number, pwh: number, cbwh: number) => 0,
+    waveInStart: (hwi: number) => 0,
+    waveInStop: (hwi: number) => 0,
+    waveInReset: (hwi: number) => 0,
+
+    midiOutOpen: (phmo: number, uDeviceID: number, dwCallback: number, dwInstance: number, fdwOpen: number) => {
+      return win32Midi.midiOutOpen(phmo, uDeviceID, ctx.memory?.buffer, dwCallback, dwInstance, fdwOpen);
+    },
+    midiOutClose: (hmo: number) => win32Midi.midiOutClose(hmo),
+    midiOutReset: (hmo: number) => win32Midi.midiOutReset(hmo),
+    midiOutShortMsg: (hmo: number, dwMsg: number) => win32Midi.midiOutShortMsg(hmo, dwMsg),
+    midiOutLongMsg: (hmo: number, lpMidiOutHdr: number, uSize: number) => win32Midi.midiOutLongMsg(hmo, lpMidiOutHdr, uSize),
+    midiOutGetNumDevs: () => win32Midi.midiOutGetNumDevs(),
+    midiOutGetDevCapsA: (uDeviceID: number, pmoc: number, cbmoc: number) => {
+      return win32Midi.midiOutGetDevCapsA(uDeviceID, ctx.memory?.buffer, pmoc, cbmoc);
+    },
+    midiOutGetDevCapsW: (uDeviceID: number, pmoc: number, cbmoc: number) => {
+      return win32Midi.midiOutGetDevCapsW(uDeviceID, ctx.memory?.buffer, pmoc, cbmoc);
+    },
+    midiOutGetDevCaps: (...args: any[]) => mmImports.midiOutGetDevCapsA(args[0], args[1], args[2]),
+    midiOutSetVolume: (hmo: number, dwVolume: number) => win32Midi.midiOutSetVolume(hmo, dwVolume),
+    midiOutGetVolume: (hmo: number, pdwVolume: number) => {
+      return win32Midi.midiOutGetVolume(hmo, ctx.memory?.buffer, pdwVolume);
+    },
+
+    timeGetTime: () => Math.floor(performance.now()),
+    timeGetDevCaps: (ptc: number, cbtc: number) => {
+      if (ptc && ctx.memory) {
+        const view = new DataView(ctx.memory.buffer);
+        view.setUint32(ptc, 1, true);
+        view.setUint32(ptc + 4, 1000, true);
+      }
+      return 0;
+    },
+    timeBeginPeriod: (uPeriod: number) => 0,
+    timeEndPeriod: (uPeriod: number) => 0,
+    timeSetEvent: (uDelay: number, uResolution: number, lpTimeProc: number, dwUser: number, fuEvent: number) => {
+      const timerId = ++ctx.nextTimerId;
+      if (ctx.table && lpTimeProc) {
+        const fn = ctx.table.get(lpTimeProc);
+        if (typeof fn === "function") {
+          const timer = setInterval(() => {
+            try {
+              fn(timerId, 0, dwUser, 0, 0);
+            } catch {
+              clearInterval(timer);
+            }
+          }, Math.max(uDelay, 15));
+          ctx.timerMap.set(timerId, timer as any);
+        }
+      }
+      return timerId;
+    },
+    timeKillEvent: (uTimerID: number) => {
+      if (ctx.timerMap.has(uTimerID)) {
+        clearInterval(ctx.timerMap.get(uTimerID));
+        ctx.timerMap.delete(uTimerID);
+      }
+      return 0;
+    },
+
+    mmioOpenA: (szFilename: number, lpmmioinfo: number, fdwOpen: number) => 1,
+    mmioClose: (hmmio: number, fuClose: number) => 0,
+    mmioCreateChunk: (hmmio: number, pmmcki: number, fuCreate: number) => 0,
+    mmioAscend: (hmmio: number, pmmcki: number, fuAscend: number) => 0,
+    mmioDescend: (hmmio: number, pmmcki: number, pmmckiParent: number, fuDescend: number) => 0,
+    mmioRead: (hmmio: number, pch: number, cch: number) => cch,
+    mmioWrite: (hmmio: number, pch: number, cch: number) => cch,
+    mmioStringToFOURCCA: (sz: number, uFlags: number) => {
+      const str = ctx.readCString(sz);
+      const c0 = (str.charCodeAt(0) || 0) & 0xff;
+      const c1 = (str.charCodeAt(1) || 0) & 0xff;
+      const c2 = (str.charCodeAt(2) || 0) & 0xff;
+      const c3 = (str.charCodeAt(3) || 0) & 0xff;
+      return c0 | (c1 << 8) | (c2 << 16) | (c3 << 24);
+    },
+
+    mciSendStringA: (lpstrCommand: number, lpstrReturnString: number, uReturnLength: number, hwndCallback: number) => 0,
+    mciGetErrorStringA: (mcierr: number, pszText: number, cchText: number) => {
+      if (pszText && cchText > 0) {
+        ctx.writeCString(pszText, "No error", cchText);
+      }
+      return 1;
+    },
+    mciSendCommandA: (mciId: number, uMsg: number, dwParam1: number, dwParam2: number) => {
+      if (uMsg === 0x0803 /* MCI_OPEN */ && dwParam2 && ctx.memory) {
+        new DataView(ctx.memory.buffer).setUint16(dwParam2 + 4, 1, true); // wDeviceID
+      }
+      return 0;
+    },
+
+    WSAStartup: (wVersionRequired: number, lpWSAData: number) => {
+      log("WSAStartup", wVersionRequired, lpWSAData);
+      if (lpWSAData && ctx.memory) {
+        const view = new DataView(ctx.memory.buffer);
+        view.setUint16(lpWSAData, wVersionRequired, true);
+        view.setUint16(lpWSAData + 2, wVersionRequired, true);
+        ctx.writeCString(lpWSAData + 4, "WASM Winsock 2.0", 256);
+        ctx.writeCString(lpWSAData + 261, "Running", 128);
+        view.setUint16(lpWSAData + 390, 32, true);
+        view.setUint16(lpWSAData + 392, 1024, true);
+      }
+      return 0;
+    },
+    WSACleanup: () => 0,
+    WSAGetLastError: () => 0,
+    socket: (af: number, type: number, protocol: number) => 100,
+    closesocket: (s: number) => 0,
+    connect: (s: number, name: number, namelen: number) => 0,
+    send: (s: number, buf: number, len: number, flags: number) => len,
+    recv: (s: number, buf: number, len: number, flags: number) => {
+      if (buf && ctx.memory && len >= 4) {
+        const nowSec1900 = Math.floor(Date.now() / 1000) + 2208988800;
+        new DataView(ctx.memory.buffer).setUint32(buf, nowSec1900, false); // network order (big endian)
+        return 4;
+      }
+      return 0;
+    },
+    WSAAsyncSelect: (s: number, hWnd: number, wMsg: number, lEvent: number) => {
+      setTimeout(() => {
+        if (hWnd) {
+          const lParam = 1; // FD_READ event, no error
+          PostMessage(hWnd, wMsg, s, lParam);
+        }
+      }, 50);
+      return 0;
+    },
+    inet_addr: (cp: number) => 0x0100007f, // 127.0.0.1
+    htons: (val: number) => ((val & 0xff) << 8) | ((val >> 8) & 0xff),
+    htonl: (val: number) => (((val & 0xff) << 24) | ((val & 0xff00) << 8) | ((val >> 8) & 0xff00) | ((val >> 24) & 0xff)) >>> 0,
+    ntohs: (val: number) => ((val & 0xff) << 8) | ((val >> 8) & 0xff),
+    ntohl: (val: number) => (((val & 0xff) << 24) | ((val & 0xff00) << 8) | ((val >> 8) & 0xff00) | ((val >> 24) & 0xff)) >>> 0,
+    gethostbyname: (name: number) => 0,
+
+    InternetOpenA: (lpszAgent: number, dwAccessType: number, lpszProxy: number, lpszProxyBypass: number, dwFlags: number) => 1,
+    InternetConnectA: (hInternet: number, lpszServerName: number, nServerPort: number, lpszUserName: number, lpszPassword: number, dwService: number, dwFlags: number, dwContext: number) => 2,
+    InternetCloseHandle: (hInternet: number) => 1,
+    InternetReadFile: (hFile: number, lpBuffer: number, dwNumberOfBytesToRead: number, lpdwNumberOfBytesRead: number) => {
+      if (lpdwNumberOfBytesRead && ctx.memory) {
+        new DataView(ctx.memory.buffer).setUint32(lpdwNumberOfBytesRead, 0, true);
+      }
+      return 1;
+    },
+    FtpSetCurrentDirectoryA: (hConnect: number, lpszDirectory: number) => 1,
+    FtpFindFirstFileA: (hConnect: number, lpszSearchFile: number, lpFindFileData: number, dwFlags: number, dwContext: number) => 0,
+    InternetFindNextFileA: (hFind: number, lpvFindData: number) => 0,
+    FtpOpenFileA: (hConnect: number, lpszFileName: number, dwAccess: number, dwFlags: number, dwContext: number) => 3,
+    FtpGetFileA: (hConnect: number, lpszRemoteFile: number, lpszNewFile: number, fFailIfExists: number, dwFlagsAndAttributes: number, dwFlags: number, dwContext: number) => 1,
+  };
+  return mmImports;
+}
