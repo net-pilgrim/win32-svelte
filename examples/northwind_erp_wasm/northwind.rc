@@ -1,0 +1,48 @@
+#include "resource.h"
+
+IDR_ERP_MENU MENU
+BEGIN
+    POPUP "&File"
+    BEGIN
+        MENUITEM "&Refresh ODBC\tF5",      IDM_FILE_REFRESH
+        MENUITEM "&Export CSV...",          IDM_FILE_EXPORT
+        MENUITEM "&Print Invoice...",       IDM_FILE_PRINT
+        MENUITEM SEPARATOR
+        MENUITEM "E&xit",                   IDM_FILE_EXIT
+    END
+    POPUP "&Orders"
+    BEGIN
+        MENUITEM "&New Order...",           IDM_ORD_NEW
+        MENUITEM "&Delete Last Order",      IDM_ORD_DELETE
+    END
+    POPUP "&View"
+    BEGIN
+        MENUITEM "&Orders",                 IDM_VIEW_ORDERS
+        MENUITEM "&Customers",              IDM_VIEW_CUSTOMERS
+        MENUITEM "&Employees",              IDM_VIEW_EMPLOYEES
+        MENUITEM "&Products",               IDM_VIEW_PRODUCTS
+        MENUITEM SEPARATOR
+        MENUITEM "Toggle &Modern / Classic UI", IDM_VIEW_THEME
+    END
+    POPUP "&Help"
+    BEGIN
+        MENUITEM "&About Northwind ERP",    IDM_HELP_ABOUT
+    END
+END
+
+IDD_NEW_ORDER DIALOGEX 0, 0, 210, 130
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "New Northwind Order"
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT           "Customer ID:",IDC_STATIC,10,14,55,10
+    EDITTEXT        IDC_EDIT_CUST,70,12,125,14
+    LTEXT           "Order Date:",IDC_STATIC,10,36,55,10
+    EDITTEXT        IDC_EDIT_DATE,70,34,125,14
+    LTEXT           "Amount ($):",IDC_STATIC,10,58,55,10
+    EDITTEXT        IDC_EDIT_AMOUNT,70,56,125,14
+    LTEXT           "Status:",IDC_STATIC,10,80,55,10
+    EDITTEXT        IDC_EDIT_STATUS,70,78,125,14
+    DEFPUSHBUTTON   "OK",IDOK,85,104,50,14,WS_GROUP
+    PUSHBUTTON      "Cancel",IDCANCEL,145,104,50,14
+END
