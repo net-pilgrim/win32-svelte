@@ -1,0 +1,22 @@
+{
+  "name": "win32-svelte",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "forwardPorts": [5173, 4173],
+  "portsAttributes": {
+    "5173": {
+      "label": "Vite Dev Server"
+    },
+    "4173": {
+      "label": "Vite Preview"
+    }
+  },
+  "postCreateCommand": "git submodule update --init && npm ci",
+  "customizations": {
+    "vscode": {
+      "extensions": ["svelte.svelte-vscode"]
+    }
+  },
+  "remoteUser": "node"
+}
