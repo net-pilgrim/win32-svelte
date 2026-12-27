@@ -15,7 +15,7 @@ node_modules
 dist
 dist-ssr
 *.local
-.vercel
+.wrangler
 playwright-report
 test-results
 harness/petzold/build

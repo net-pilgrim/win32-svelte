@@ -2,7 +2,7 @@
 
 A browser implementation of a subset of the Win32 API, written in TypeScript on Svelte 5 and styled with 98.css. It provides a Windows 98 style desktop, a message-driven window manager, a canvas-backed GDI, a set of supporting subsystems (registry, filesystem, printing, metafiles, MIDI, ODBC, COM), and a bridge that lets C and C++ programs compiled to freestanding WebAssembly run against it.
 
-Demo: https://win32-svelte.vercel.app/
+Demo: https://win32-svelte.pages.dev/
 
 <img width="1600" height="927" alt="win32-svelte desktop" src="https://github.com/user-attachments/assets/61f3e2a3-9420-41af-8a9a-4cde1606b49f" />
 
@@ -38,6 +38,7 @@ Open the URL Vite prints, normally `http://localhost:5173`.
 |---|---|
 | `npm run dev` | Vite dev server with hot reload |
 | `npm run build` / `npm run preview` | Production build to `dist/`, and a local preview of it |
+| `npm run deploy` | Build and deploy `dist/` to Cloudflare Pages via Wrangler |
 | `npm run check` | `svelte-check` and `tsc` |
 | `npm test` | Runs 30 test suites in sequence (see [Testing](#testing)) |
 | `npm run test:visual` | Playwright tests for the desktop shell |
@@ -53,7 +54,7 @@ Open the URL Vite prints, normally `http://localhost:5173`.
 | `npm run build:mfc-wasm` | Build the C++ MFC example `examples/mfc_wasm_app` with `make` |
 | `npm run sync:wasm` | Copy built harness binaries into `public/wasm-demo/` |
 
-Deployment: `vercel.json` configures a static Vite build with SPA routing, so the project deploys to Vercel without further setup.
+Deployment: `wrangler.jsonc` and `.github/workflows/deploy.yml` deploy the static Vite build (`dist/`) to Cloudflare Pages (`win32-svelte.pages.dev`) on pushes to `master`. Cloudflare Pages automatically serves `index.html` for SPA routes when no `404.html` is present.
 
 ## Architecture
 
