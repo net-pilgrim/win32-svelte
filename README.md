@@ -54,7 +54,7 @@ Open the URL Vite prints, normally `http://localhost:5173`.
 | `npm run build:mfc-wasm` | Build the C++ MFC example `examples/mfc_wasm_app` with `make` |
 | `npm run sync:wasm` | Copy built harness binaries into `public/wasm-demo/` |
 
-Deployment: `wrangler.jsonc` and `.github/workflows/deploy.yml` deploy the static Vite build (`dist/`) to Cloudflare Pages (`win32-svelte.pages.dev`) on pushes to `master`. Cloudflare Pages automatically serves `index.html` for SPA routes when no `404.html` is present.
+Deployment: `wrangler.toml` and `.github/workflows/deploy.yml` deploy the static Vite build (`dist/`) to Cloudflare Pages (`win32-svelte.pages.dev`) on pushes to `master`. Cloudflare Pages automatically serves `index.html` for SPA routes when no `404.html` is present.
 
 ## Architecture
 
