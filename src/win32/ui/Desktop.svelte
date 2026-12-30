@@ -261,6 +261,14 @@
       action: () => StartWasmApp(110, 55, "/wasm-demo/frhed.wasm"),
     },
     {
+      id: "winamp_wasm",
+      title: "WinAmp 98",
+      icon: "⚡",
+      x: 376,
+      y: 16,
+      action: () => StartWasmApp(180, 50, "/wasm/winamp.wasm"),
+    },
+    {
       id: "recycle",
       title: "Recycle Bin",
       icon: "🗑️",

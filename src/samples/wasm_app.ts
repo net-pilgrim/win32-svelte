@@ -33,7 +33,7 @@ export async function StartWasmApp(
     } else if (lower.includes("northwind")) {
       bundle = northwindResources;
       enableJspi = true;
-    } else if (lower.includes("waveplayer")) {
+    } else if (lower.includes("waveplayer") || lower.includes("winamp")) {
       enableJspi = true;
     }
   }

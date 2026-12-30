@@ -49,6 +49,7 @@ jobs:
           make -C examples/mspaint_wasm copy-to-public
           make -C examples/northwind_erp_wasm copy-to-public
           make -C examples/waveplayer_wasm copy-to-public
+          make -C examples/winamp_wasm copy-to-public
 
       - name: Run Test Suites
         run: npm test
