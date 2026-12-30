@@ -167,6 +167,31 @@
     return findMenuCommandLabel(parent?.hMenu, btn.idCommand) || `#${btn.idCommand}`;
   }
 
+  function getToolbarIconKind(label: string, iBitmap: number): string {
+    const l = label.toLowerCase();
+    if (l.includes("cascade")) return "cascade";
+    if (l.includes("tile") && l.includes("hor")) return "tile-h";
+    if (l.includes("tile") && l.includes("ver")) return "tile-v";
+    if (l.includes("new window")) return "new-window";
+    if (l.includes("open")) return "open";
+    if (l.includes("save")) return "save";
+    if (l.includes("cut")) return "cut";
+    if (l.includes("copy")) return "copy";
+    if (l.includes("paste")) return "paste";
+    if (l.includes("replace")) return "replace";
+    if (l.includes("find")) return "find";
+    if (l.includes("help")) return "help";
+    if (l.includes("first")) return "first";
+    if (l.includes("prev")) return "prev";
+    if (l.includes("next")) return "next";
+    if (l.includes("last")) return "last";
+    if (l.includes("new")) return "new-file";
+    if (iBitmap === 1) return "cascade";
+    if (iBitmap === 2) return "tile-h";
+    if (iBitmap === 3) return "tile-v";
+    return "new-window";
+  }
+
   function onToolbarButtonClick(e: MouseEvent, cmdId: number) {
     e.stopPropagation();
     if (win.parentHwnd !== null && cmdId) {
@@ -175,6 +200,7 @@
   }
 
   function onCustomChildPointerDown(e: PointerEvent) {
+    kernel.activeHwnd = win.hwnd;
     SendMessage(win.hwnd, WM_LBUTTONDOWN, 1, MAKELPARAM(Math.round(e.offsetX), Math.round(e.offsetY)));
   }
 
@@ -680,11 +706,13 @@
           <div class="win32-tb-sep"></div>
         {:else}
           {@const label = getToolbarButtonLabel(btn)}
+          {@const isDisabled = btn.fsState !== undefined && (btn.fsState & 0x04) === 0}
           <button
             type="button"
-            class="win32-tb-btn"
+            class="win32-tb-btn {btn.text ? '' : 'win32-tb-icon-only'}"
             title={label}
-            onclick={(e) => onToolbarButtonClick(e, btn.idCommand)}
+            disabled={isDisabled}
+            onclick={(e) => !isDisabled && onToolbarButtonClick(e, btn.idCommand)}
           >
             {#if btn.text}
               <svg viewBox="0 0 16 13" width="14" height="12" class="win32-tb-icon">
@@ -697,27 +725,66 @@
               </svg>
               <span>{btn.text}</span>
             {:else}
+              {@const kind = getToolbarIconKind(label, btn.iBitmap)}
               <svg viewBox="0 0 16 15" width="16" height="15" class="win32-tb-icon" aria-label={label}>
-                {#if btn.iBitmap === 1}
-                  <!-- Cascade windows -->
+                {#if kind === "cascade"}
                   <rect x="1" y="1" width="9" height="8" fill="#ffffff" stroke="#404040" stroke-width="1"/>
                   <rect x="1.5" y="1.5" width="8" height="2" fill="#000080"/>
                   <rect x="6" y="5" width="9" height="8" fill="#ffffff" stroke="#404040" stroke-width="1"/>
                   <rect x="6.5" y="5.5" width="8" height="2" fill="#000080"/>
-                {:else if btn.iBitmap === 2}
-                  <!-- Tile horizontally -->
+                {:else if kind === "tile-h"}
                   <rect x="1" y="1" width="14" height="6" fill="#ffffff" stroke="#404040" stroke-width="1"/>
                   <rect x="1.5" y="1.5" width="13" height="2" fill="#000080"/>
                   <rect x="1" y="8" width="14" height="6" fill="#ffffff" stroke="#404040" stroke-width="1"/>
                   <rect x="1.5" y="8.5" width="13" height="2" fill="#000080"/>
-                {:else if btn.iBitmap === 3}
-                  <!-- Tile vertically -->
+                {:else if kind === "tile-v"}
                   <rect x="1" y="1" width="6.5" height="13" fill="#ffffff" stroke="#404040" stroke-width="1"/>
                   <rect x="1.5" y="1.5" width="5.5" height="2" fill="#000080"/>
                   <rect x="8.5" y="1" width="6.5" height="13" fill="#ffffff" stroke="#404040" stroke-width="1"/>
                   <rect x="9" y="1.5" width="5.5" height="2" fill="#000080"/>
+                {:else if kind === "new-file"}
+                  <path d="M3 1h7l3 3v10H3V1z" fill="#ffffff" stroke="#404040" stroke-width="1"/>
+                  <path d="M10 1v3h3" fill="#dfdfdf" stroke="#404040" stroke-width="0.9"/>
+                {:else if kind === "open"}
+                  <path d="M1 3h5l1.5 1.5H13v2H3.5L1 12V3z" fill="#e6c229" stroke="#806000" stroke-width="0.9"/>
+                  <path d="M3.5 6.5H15L13 12.5H1.5L3.5 6.5z" fill="#ffff80" stroke="#806000" stroke-width="0.9"/>
+                {:else if kind === "save"}
+                  <rect x="2" y="1" width="12" height="13" fill="#4060a0" stroke="#202040" stroke-width="1"/>
+                  <rect x="4" y="1.5" width="7" height="4.5" fill="#dfdfdf" stroke="#404040" stroke-width="0.8"/>
+                  <rect x="9" y="2.2" width="1.5" height="3" fill="#404040"/>
+                  <rect x="4" y="8" width="8" height="5.5" fill="#ffffff" stroke="#404040" stroke-width="0.8"/>
+                {:else if kind === "cut"}
+                  <circle cx="4.5" cy="11.5" r="2" fill="none" stroke="#000080" stroke-width="1.2"/>
+                  <circle cx="11.5" cy="11.5" r="2" fill="none" stroke="#000080" stroke-width="1.2"/>
+                  <path d="M5.5 9.8L11.5 2M10.5 9.8L4.5 2" stroke="#404040" stroke-width="1.2"/>
+                {:else if kind === "copy"}
+                  <path d="M2 1h6l2 2v7H2V1z" fill="#ffffff" stroke="#404040" stroke-width="0.9"/>
+                  <path d="M6 4h6l2 2v8H6V4z" fill="#ffffff" stroke="#000080" stroke-width="0.9"/>
+                  <path d="M8 8h4M8 10.5h4" stroke="#808080" stroke-width="0.9"/>
+                {:else if kind === "paste"}
+                  <rect x="2" y="2.5" width="9" height="11" rx="1" fill="#c09040" stroke="#604010" stroke-width="0.9"/>
+                  <rect x="4.5" y="1" width="4" height="2.2" fill="#808080" stroke="#404040" stroke-width="0.8"/>
+                  <rect x="6" y="5" width="8" height="8.5" fill="#ffffff" stroke="#000080" stroke-width="0.9"/>
+                  <path d="M7.5 7.5h5M7.5 9.5h5M7.5 11.5h3" stroke="#808080" stroke-width="0.9"/>
+                {:else if kind === "find"}
+                  <circle cx="6.5" cy="6.5" r="4" fill="#d8f0ff" stroke="#000080" stroke-width="1.2"/>
+                  <path d="M9.5 9.5L14 14" stroke="#404040" stroke-width="1.8" stroke-linecap="round"/>
+                {:else if kind === "replace"}
+                  <circle cx="5.5" cy="5.5" r="3.2" fill="#d8f0ff" stroke="#000080" stroke-width="1.1"/>
+                  <path d="M8 8l3 3" stroke="#404040" stroke-width="1.5"/>
+                  <path d="M10 3h4v4M14 3l-3.5 3.5" fill="none" stroke="#008000" stroke-width="1.1"/>
+                {:else if kind === "help"}
+                  <circle cx="8" cy="7.5" r="6" fill="#ffffc0" stroke="#000080" stroke-width="1"/>
+                  <text x="8" y="11" text-anchor="middle" font-size="10" font-weight="bold" fill="#000080">?</text>
+                {:else if kind === "first"}
+                  <path d="M4 3v9M12 3L6 7.5 12 12V3z" fill="#000080" stroke="#000080" stroke-width="1"/>
+                {:else if kind === "prev"}
+                  <path d="M11 3L5 7.5 11 12V3z" fill="#000080"/>
+                {:else if kind === "next"}
+                  <path d="M5 3l6 4.5L5 12V3z" fill="#000080"/>
+                {:else if kind === "last"}
+                  <path d="M12 3v9M4 3l6 4.5L4 12V3z" fill="#000080" stroke="#000080" stroke-width="1"/>
                 {:else}
-                  <!-- New window -->
                   <rect x="2" y="2" width="12" height="11" fill="#ffffff" stroke="#404040" stroke-width="1"/>
                   <rect x="2.5" y="2.5" width="11" height="2.5" fill="#000080"/>
                   <path d="M8 6.5v4M6 8.5h4" stroke="#008000" stroke-width="1.2"/>
@@ -1220,7 +1287,16 @@
     white-space: nowrap;
   }
 
-  .win32-tb-btn:hover {
+  .win32-tb-btn.win32-tb-icon-only {
+    padding: 0 3px;
+  }
+
+  .win32-tb-btn:disabled {
+    opacity: 0.4;
+    box-shadow: none !important;
+  }
+
+  .win32-tb-btn:not(:disabled):hover {
     box-shadow:
       inset -1px -1px #0a0a0a,
       inset 1px 1px #ffffff,
@@ -1228,7 +1304,7 @@
       inset 2px 2px #dfdfdf;
   }
 
-  .win32-tb-btn:active {
+  .win32-tb-btn:not(:disabled):active {
     box-shadow:
       inset -1px -1px #ffffff,
       inset 1px 1px #0a0a0a,

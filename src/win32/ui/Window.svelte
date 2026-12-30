@@ -228,18 +228,22 @@
     }
     const scanCode = CODE_TO_SCANCODE[e.code] ?? ((e.keyCode || 0) & 0xff);
     const lParam = 1 | (scanCode << 16);
-    SendMessage(win.hwnd, WM_KEYDOWN, e.keyCode, lParam);
+    const keyTarget =
+      kernel.activeHwnd && isHwndOrDescendant(kernel.activeHwnd, win.hwnd)
+        ? kernel.activeHwnd
+        : win.hwnd;
+    SendMessage(keyTarget, WM_KEYDOWN, e.keyCode, lParam);
 
     if (e.key.length === 1) {
-      SendMessage(win.hwnd, WM_CHAR, e.key.charCodeAt(0), lParam);
+      SendMessage(keyTarget, WM_CHAR, e.key.charCodeAt(0), lParam);
     } else if (e.key === "Backspace") {
-      SendMessage(win.hwnd, WM_CHAR, 8, lParam);
+      SendMessage(keyTarget, WM_CHAR, 8, lParam);
     } else if (e.key === "Enter") {
-      SendMessage(win.hwnd, WM_CHAR, 13, lParam);
+      SendMessage(keyTarget, WM_CHAR, 13, lParam);
     } else if (e.key === "Tab") {
-      SendMessage(win.hwnd, WM_CHAR, 9, lParam);
+      SendMessage(keyTarget, WM_CHAR, 9, lParam);
     } else if (e.key === "Escape") {
-      SendMessage(win.hwnd, WM_CHAR, 27, lParam);
+      SendMessage(keyTarget, WM_CHAR, 27, lParam);
     }
   }
 
@@ -254,7 +258,11 @@
     }
     const scanCode = CODE_TO_SCANCODE[e.code] ?? ((e.keyCode || 0) & 0xff);
     const lParam = 1 | (scanCode << 16) | (1 << 30) | (1 << 31);
-    SendMessage(win.hwnd, WM_KEYUP, e.keyCode, lParam);
+    const keyTarget =
+      kernel.activeHwnd && isHwndOrDescendant(kernel.activeHwnd, win.hwnd)
+        ? kernel.activeHwnd
+        : win.hwnd;
+    SendMessage(keyTarget, WM_KEYUP, e.keyCode, lParam);
   }
 
   function isHwndOrDescendant(targetHwnd: number | null, ancestorHwnd: number): boolean {
