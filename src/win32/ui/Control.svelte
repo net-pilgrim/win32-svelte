@@ -697,7 +697,32 @@
               </svg>
               <span>{btn.text}</span>
             {:else}
-              <span>{label}</span>
+              <svg viewBox="0 0 16 15" width="16" height="15" class="win32-tb-icon" aria-label={label}>
+                {#if btn.iBitmap === 1}
+                  <!-- Cascade windows -->
+                  <rect x="1" y="1" width="9" height="8" fill="#ffffff" stroke="#404040" stroke-width="1"/>
+                  <rect x="1.5" y="1.5" width="8" height="2" fill="#000080"/>
+                  <rect x="6" y="5" width="9" height="8" fill="#ffffff" stroke="#404040" stroke-width="1"/>
+                  <rect x="6.5" y="5.5" width="8" height="2" fill="#000080"/>
+                {:else if btn.iBitmap === 2}
+                  <!-- Tile horizontally -->
+                  <rect x="1" y="1" width="14" height="6" fill="#ffffff" stroke="#404040" stroke-width="1"/>
+                  <rect x="1.5" y="1.5" width="13" height="2" fill="#000080"/>
+                  <rect x="1" y="8" width="14" height="6" fill="#ffffff" stroke="#404040" stroke-width="1"/>
+                  <rect x="1.5" y="8.5" width="13" height="2" fill="#000080"/>
+                {:else if btn.iBitmap === 3}
+                  <!-- Tile vertically -->
+                  <rect x="1" y="1" width="6.5" height="13" fill="#ffffff" stroke="#404040" stroke-width="1"/>
+                  <rect x="1.5" y="1.5" width="5.5" height="2" fill="#000080"/>
+                  <rect x="8.5" y="1" width="6.5" height="13" fill="#ffffff" stroke="#404040" stroke-width="1"/>
+                  <rect x="9" y="1.5" width="5.5" height="2" fill="#000080"/>
+                {:else}
+                  <!-- New window -->
+                  <rect x="2" y="2" width="12" height="11" fill="#ffffff" stroke="#404040" stroke-width="1"/>
+                  <rect x="2.5" y="2.5" width="11" height="2.5" fill="#000080"/>
+                  <path d="M8 6.5v4M6 8.5h4" stroke="#008000" stroke-width="1.2"/>
+                {/if}
+              </svg>
             {/if}
           </button>
         {/if}
