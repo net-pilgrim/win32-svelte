@@ -8,64 +8,25 @@ This document explains how to write, compile, and run C applications inside the 
 
 ## 📖 Overview & Architecture
 
-`win32-svelte` provides an experimental WebAssembly runtime bridge ([`src/win32/wasm_bridge.ts`](src/win32/wasm_bridge.ts)) and modular Win32 C header stubs ([`include/`](include/)).
+`win32-svelte` provides a WebAssembly runtime bridge ([`src/win32/wasm_bridge.ts`](src/win32/wasm_bridge.ts)) and shared toolchain configuration ([`mk/wasm.mk`](mk/wasm.mk)) using Zig's bundled **`wasi-libc`** and **MinGW-w64 Win32 headers**:
 
-Unlike setups that bundle heavy POSIX emulation shims (like Emscripten with full musl/glibc), this prototype treats WebAssembly as a **freestanding 32-bit execution target (`wasm32-freestanding`)**:
-- **Imports (`user32` / `gdi32` / `shell32`)**: APIs like `CreateWindowEx`, `MessageBox`, `ShowWindow`, `BeginPaint`, and `ShellExecute` are imported from the JavaScript host module (`win32`, with an `env` alias also supported).
-- **Function Pointers & Callbacks (`WndProc`)**: Window procedures (`lpfnWndProc`) are standard C function pointers stored in the WebAssembly Indirect Function Table (`__indirect_function_table`). When a window receives a message (`WM_CREATE`, `WM_COMMAND`, `WM_PAINT`, `WM_TIMER`), the TypeScript kernel invokes the C function pointer through this table.
-- **Linear Memory & Strings**: Pointers (`HWND`, `LPCSTR`, `LPVOID`, structs) are 32-bit byte offsets into the WASM module's `WebAssembly.Memory`. The bridge marshals UTF-8 strings and binary structs across the boundary.
-- **Compact Binaries**: Because no libc runtime is linked (`-nostdlib`), compiled binaries are tiny (typically **10 KB – 20 KB**).
+- **Target (`wasm32-wasi`, `-mexec-model=reactor`)**: C programs link against real `wasi-libc` (`malloc`, `stdio`, `string`, `stdlib`, `math`, `time`) backed by **33 `wasi_snapshot_preview1` imports** in `wasm_bridge.ts`. C++ builds currently pass `-nostdlib++ -fno-exceptions -fno-rtti` (so C-with-classes and MFC work without linking `libc++`).
+- **Win32 Imports (`user32` / `gdi32` / `comctl32` / `shell32` / `advapi32` / `odbc32`)**: **746** bridged Win32 APIs (`CreateWindowEx`, `MessageBox`, `ShowWindow`, `BeginPaint`, `SQLExecDirect`, `waveOutWrite`, etc.) are provided by the JS/TS host under `win32` / `env`.
+- **Function Pointers & Callbacks (`WndProc`)**: Window procedures (`lpfnWndProc`) are standard C/C++ function pointers stored in the WebAssembly Indirect Function Table (`__indirect_function_table`). When a window receives a message (`WM_CREATE`, `WM_COMMAND`, `WM_PAINT`, `WM_TIMER`), the TypeScript kernel invokes the Wasm function pointer through this table.
+- **Linear Memory & Strings**: Pointers (`HWND`, `LPCSTR`, `LPCWSTR`, `LPVOID`, structs) are 32-bit byte offsets into the WASM module's `WebAssembly.Memory`. The bridge marshals UTF-8 / UTF-16LE strings and binary structs across the boundary.
+- **Compact Binaries**: Stripped reactor binaries stay small—from **3–20 KB** for sample C/MFC apps up to **50 KB** for untouched upstream `winefile.wasm` and **207 KB** for 50+ C++ files in upstream `frhed.wasm`.
 
 ---
 
-## 📁 The Header Stubs & Generator (`include/`)
+## 📁 Headers & Toolchain (`mk/wasm.mk` & `include/`)
 
-The header files in [`include/`](include/) are modular, generated C header stubs covering Win32 types, constants, macros, and function prototypes.
+Instead of hand-maintaining incomplete Win32 header stubs, `mk/wasm.mk` points `zig cc` / `zig c++` directly at Zig's bundled **MinGW-w64 Win32 headers** (`<zig-lib>/libc/include/any-windows-any`) and **`wasi-libc`**, overlaid with a thin set of files in [`include/`](include/):
 
-### Automated Header Generation
+* **[`include/win32_wasm_shim.h`](include/win32_wasm_shim.h)**: Force-included (`-include`) shim that adapts MinGW-w64 calling conventions (`WINAPI`/`__stdcall`), wide-char/platform macros, and WASM32 import linkage.
+* **[`include/afxwin.h`](include/afxwin.h)**: Header-only C++ MFC subset (`CObject`, `CCmdTarget`, `CWnd`, `CFrameWnd`, `CDialog`, `CWinApp`, `CDC`, `CPaintDC`, `CRect`, `CPoint`, `BEGIN_MESSAGE_MAP`) used by `mspaint_wasm`, `northwind_erp_wasm`, `waveplayer_wasm`, and Prosise MFC 2e apps.
+* **[`include/windows.h`](include/windows.h)**, **[`include/process.h`](include/process.h)**, **[`include/intrin.h`](include/intrin.h)**, **`include/psdk_inc/`**: Thin compatibility wrappers around MinGW-w64 headers for `wasm32-wasi`.
 
-Headers are automatically synchronized from TypeScript source definitions (`src/win32/constants.ts` and `src/rc/constants.ts`):
-
-```bash
-# Regenerate C headers in include/ and update embedded VFS headers
-npm run generate:headers
-# or
-npm run headers
-```
-
-`scripts/generate_headers.ts` handles:
-1. Extracting numeric constants, message IDs, styles, and masks from TypeScript.
-2. Generating compliant C `#define` declarations into `include/windows.h`, `include/windef.h`, `include/winuser.h`, `include/wingdi.h`, `include/commctrl.h`, `include/mmsystem.h`, `include/winsock2.h`, `include/wininet.h`, etc.
-3. Embedding these header sources into `src/wasm/sample_app_wasm.ts` so they are accessible inside the browser's virtual filesystem under `C:\wasm_application\include\`.
-
-### Available Headers
-
-* **[`include/windows.h`](include/windows.h)**: Master umbrella header including all modular Win32 headers.
-* **[`include/windef.h`](include/windef.h)**: Primitive types (`HWND`, `HDC`, `HINSTANCE`, `UINT`, `WPARAM`, `LPARAM`, `LRESULT`, `BOOL`, `RECT`, `POINT`, `CALLBACK`, `WINAPI`).
-* **[`include/winuser.h`](include/winuser.h)**: Window classes (`WNDCLASS`, `WNDCLASSEX`), window styles (`WS_OVERLAPPEDWINDOW`, `WS_CHILD`, `WS_VISIBLE`), window messages (`WM_CREATE`, `WM_COMMAND`, `WM_PAINT`, `WM_TIMER`, `WM_DESTROY`, `WM_SIZE`), standard control classes (`BUTTON`, `EDIT`, `STATIC`, `COMBOBOX`), dialog functions (`DialogBox`, `CreateDialogParam`), clipboard APIs, caret APIs, and system metrics (`GetSystemMetrics`).
-* **[`include/wingdi.h`](include/wingdi.h)**: GDI types (`PAINTSTRUCT`, `COLORREF`, `RGB`), pens, brushes, stock objects, raster operations (`SRCCOPY`), metafile records (`EMR_*`), and drawing APIs (`BeginPaint`, `EndPaint`, `Rectangle`, `Ellipse`, `RoundRect`, `Polyline`, `Polygon`, `TextOut`, `BitBlt`, `StretchBlt`, `CreateDIBSection`).
-* **[`include/commctrl.h`](include/commctrl.h)**: Windows Common Controls (`InitCommonControlsEx`, `Trackbar`, `ProgressBar`, `TabControl`, `ListView`, `TreeView`, `StatusBar`).
-* **[`include/mmsystem.h`](include/mmsystem.h)**: Multimedia APIs (`PlaySound`, `waveOutOpen`, `waveInOpen`, `midiOutOpen`, `timeGetTime`, `timeSetEvent`, `mciSendString`).
-* **[`include/winsock2.h`](include/winsock2.h)**: Windows Sockets 2.0 networking (`WSAStartup`, `socket`, `connect`, `send`, `recv`, `closesocket`, `htons`, `inet_addr`).
-* **[`include/wininet.h`](include/wininet.h)**: Internet and FTP client APIs (`InternetOpen`, `InternetConnect`, `FtpOpenFile`, `FtpGetFile`, `FtpFindFirstFile`).
-* **[`include/commdlg.h`](include/commdlg.h)**: Common dialog structures (`CHOOSECOLOR`, `CHOOSEFONT`, `OPENFILENAME`).
-* **[`include/winspool.h`](include/winspool.h)**: Print Spooler subsystem (`EnumPrinters`, `OpenPrinter`, `StartDoc`, `StartPage`, `EndPage`, `EndDoc`).
-* **[`include/sql.h`](include/sql.h)** / **[`include/sqlext.h`](include/sqlext.h)**: ODBC 3.0 API stubs (`SQLAllocHandle`, `SQLConnect`, `SQLExecDirect`, `SQLFetch`, `SQLGetData`).
-* **[`include/tchar.h`](include/tchar.h)**: Generic text character mapping (`TEXT()`, `_T()`, `TCHAR`, `_tcscpy`, `_stprintf`).
-* **[`include/math.h`](include/math.h)**, **[`include/stdio.h`](include/stdio.h)**, **[`include/stdlib.h`](include/stdlib.h)**, **[`include/string.h`](include/string.h)**: Freestanding C standard library primitives.
-
-### Function Import Mechanism
-
-All Win32 API functions in these headers are declared with the `WIN32_IMPORT` macro:
-```c
-#ifndef WIN32_IMPORT
-#define WIN32_IMPORT(name) __attribute__((import_module("win32"), import_name(name)))
-#endif
-
-WIN32_IMPORT("MessageBoxA")
-int WINAPI MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType);
-```
-During WebAssembly linking (`wasm-ld`), these symbols are left undefined with module name `win32`. At runtime, `win32-svelte` provides matching JavaScript/TypeScript functions via `WebAssembly.instantiate`.
+During linking (`-Wl,--import-symbols`), unresolved Win32 symbols are emitted as WebAssembly imports. At runtime, `win32-svelte` satisfies both `win32`/`env` (746 Win32 APIs) and `wasi_snapshot_preview1` (33 WASI APIs) via `WebAssembly.instantiate`.
 
 ---
 
@@ -185,29 +146,14 @@ npm run build:example
 
 ### The `Makefile` Structure
 
+All examples and harnesses include the shared [`mk/wasm.mk`](mk/wasm.mk) definitions:
+
 ```makefile
-# Detect available compiler: prefer zig cc, fallback to clang
-ZIG := $(shell which zig 2>/dev/null)
-CLANG := $(shell which clang 2>/dev/null)
+include ../../mk/wasm.mk
 
-ifeq ($(origin CC),default)
-  ifneq ($(ZIG),)
-    CC := zig cc
-    TARGET ?= wasm32-freestanding
-  else ifneq ($(CLANG),)
-    CC := clang
-    TARGET ?= wasm32-unknown-unknown
-  else
-    CC := zig cc
-    TARGET ?= wasm32-freestanding
-  endif
-else
-  TARGET ?= wasm32-freestanding
-endif
-
-INCLUDE_DIR ?= ../../include
-CFLAGS ?= -target $(TARGET) -nostdlib -I$(INCLUDE_DIR) -O2 -Wall
-LDFLAGS ?= -Wl,--no-entry -Wl,--export=WinMain -Wl,--export-table
+CC := $(WASM_CC)
+CFLAGS ?= $(WASM_CFLAGS) -Wall
+LDFLAGS ?= $(WASM_LDFLAGS)
 
 OUTPUT = simple_app.wasm
 SOURCES = main.c
@@ -216,7 +162,7 @@ all: build
 
 build: $(OUTPUT)
 
-$(OUTPUT): $(SOURCES)
+$(OUTPUT): $(SOURCES) $(INCLUDE_DIR)/win32_wasm_shim.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) -o $@
 	@echo "Built $(OUTPUT) successfully!"
 ```
@@ -225,44 +171,20 @@ $(OUTPUT): $(SOURCES)
 
 ## 🛠️ Compiling Manually (CLI)
 
-### Method A: Using Zig (Recommended)
-
-[Zig](https://ziglang.org/) bundles Clang/LLVM and can cross-compile freestanding WebAssembly out of the box without extra dependencies:
+[Zig](https://ziglang.org/) bundles Clang/LLVM, `wasi-libc`, and MinGW-w64 Win32 headers out of the box:
 
 ```bash
-zig cc -target wasm32-freestanding -nostdlib \
-  -Iinclude \
+ZIG_WIN32_INC="$(zig env | sed -n 's/.*"lib_dir": "\([^"]*\)".*/\1/p')/libc/include/any-windows-any"
+
+zig cc -target wasm32-wasi -mexec-model=reactor -fms-extensions \
+  -include include/win32_wasm_shim.h \
+  -Iinclude -isystem "$ZIG_WIN32_INC" -Os \
   examples/simple_c_app/main.c \
-  -Wl,--no-entry \
-  -Wl,--export=WinMain \
-  -Wl,--export-table \
+  -Wl,--strip-debug -Wl,--export=WinMain -Wl,--export-table -Wl,--import-symbols \
   -o simple_app.wasm
 ```
 
-Or using `zig build-exe`:
-```bash
-zig build-exe -target wasm32-freestanding \
-  -Iinclude \
-  examples/simple_c_app/main.c \
-  -fno-entry \
-  --export=WinMain \
-  --export-table \
-  -femit-bin=simple_app.wasm
-```
-
-### Method B: Using LLVM / Clang
-
-If you have LLVM `clang` and `lld` installed:
-
-```bash
-clang --target=wasm32-unknown-unknown -nostdlib \
-  -Iinclude \
-  examples/simple_c_app/main.c \
-  -Wl,--no-entry \
-  -Wl,--export=WinMain \
-  -Wl,--export-table \
-  -o simple_app.wasm
-```
+For C++ / MFC programs, use `zig c++` with `-nostdlib++ -fno-exceptions -fno-rtti`.
 
 ---
 
@@ -270,12 +192,15 @@ clang --target=wasm32-unknown-unknown -nostdlib \
 
 | Flag | Purpose |
 |---|---|
-| `-target wasm32-freestanding` | Generates a 32-bit WebAssembly module with no OS or libc dependencies. |
-| `-nostdlib` | Prevents linking against standard C runtimes, keeping the binary size around ~10–15 KB. |
-| `-Iinclude` | Specifies the search path for `<windows.h>` stubs. |
-| `-Wl,--no-entry` | Informs the WebAssembly linker that there is no standard C `_start` or `main()` entry point. |
+| `-target wasm32-wasi` | Generates a 32-bit WebAssembly module linked against Zig's bundled `wasi-libc`. |
+| `-mexec-model=reactor` | Builds a library/reactor module (no `_start` exit on return) so the browser can keep invoking callbacks after `WinMain`. |
+| `-fms-extensions` | Enables MSVC extensions used in Win32 / MinGW-w64 headers. |
+| `-include include/win32_wasm_shim.h` | Force-includes the WASM32 Win32 compatibility shim before compiling. |
+| `-isystem <zig>/libc/include/any-windows-any` | Supplies full MinGW-w64 Win32 SDK headers (`<windows.h>`, `<commctrl.h>`, `<shlobj.h>`, etc.). |
+| `-nostdlib++ -fno-exceptions -fno-rtti` | (C++ only) Keeps C++ binaries compact without linking `libc++` or exception tables. |
 | `-Wl,--export=WinMain` | Exports `WinMain` as a WebAssembly function export so `win32-svelte` can invoke it. |
-| `-Wl,--export-table` | Exports `__indirect_function_table`. This allows the JavaScript runtime to invoke your `WndProc` function pointer when window messages arrive. |
+| `-Wl,--export-table` | Exports `__indirect_function_table` so the TypeScript kernel can invoke C/C++ `WndProc` function pointers. |
+| `-Wl,--import-symbols` | Marks unresolved Win32 calls as WASM imports satisfied at runtime by `wasm_bridge.ts`. |
 
 ---
 

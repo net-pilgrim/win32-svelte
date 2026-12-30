@@ -1,6 +1,6 @@
 # Windows Paint (MSPaint) — MFC/Win32 WebAssembly Application
 
-A freestanding C++ MFC (`<afxwin.h>`) + Win32 GDI application compiled to WebAssembly (`wasm32-freestanding`) that emulates classic Windows 98 Paint inside `win32-svelte`.
+A C++ MFC (`<afxwin.h>`) + Win32 GDI application compiled to WebAssembly (`wasm32-wasi` + `wasi-libc` + MinGW-w64 headers via `mk/wasm.mk`) that emulates classic Windows 98 Paint inside `win32-svelte`.
 
 ## Features
 

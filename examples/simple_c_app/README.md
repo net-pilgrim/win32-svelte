@@ -1,6 +1,6 @@
 # 🧪 Simple Win32 C WebAssembly Application
 
-This directory contains a complete, minimal, freestanding C project with a `Makefile` that compiles a native Win32 C application to **WebAssembly (`wasm32-freestanding`)** for execution inside the **`win32-svelte`** sandbox.
+This directory contains a minimal C project with a `Makefile` (including `../../mk/wasm.mk`) that compiles a native Win32 C application to **WebAssembly (`wasm32-wasi` + `wasi-libc` + MinGW-w64 headers)** for execution inside **`win32-svelte`**.
 
 ---
 
@@ -17,7 +17,7 @@ examples/simple_c_app/
 
 ## ⚡ Features Demonstrated
 
-- **Freestanding C (Zero Libc)**: No POSIX emulation or heavyweight C runtime required. Binary size is only **~11 KB**.
+- **Compact WASI Reactor Binary**: Compiled with Zig `wasi-libc` + MinGW-w64 Win32 headers; stripped binary size is only **~3.2 KB**.
 - **Standard Win32 Boilerplate**:
   - `WNDCLASSEX` registration via `RegisterClassEx`.
   - Top-level window creation with `CreateWindowEx`.
@@ -55,9 +55,8 @@ make
 
 Output:
 ```
-zig cc -target wasm32-freestanding -nostdlib -I../../include -O2 -Wall main.c -Wl,--no-entry -Wl,--export=WinMain -Wl,--export-table -o simple_app.wasm
+zig cc -target wasm32-wasi -mexec-model=reactor -fms-extensions -include ../../include/win32_wasm_shim.h -I../../include -isystem <zig>/libc/include/any-windows-any -Os -Wall main.c -Wl,--strip-debug -Wl,--export=WinMain -Wl,--export-table -Wl,--import-symbols -o simple_app.wasm
 Built simple_app.wasm successfully!
--rwxr-xr-x 1 user user 11K simple_app.wasm
 ```
 
 ### Available Make Targets
@@ -71,14 +70,11 @@ Built simple_app.wasm successfully!
 
 ### Customizing the Compiler or Flags
 
-You can override the compiler or target directly on the command line:
+You can override flags directly on the command line:
 
 ```bash
-# Force using clang
-make CC=clang TARGET=wasm32-unknown-unknown
-
 # Enable debug symbols
-make CFLAGS="-target wasm32-freestanding -nostdlib -I../../include -g -O0"
+make CFLAGS="$(WASM_CFLAGS) -g -O0"
 ```
 
 ---
@@ -87,12 +83,12 @@ make CFLAGS="-target wasm32-freestanding -nostdlib -I../../include -g -O0"
 
 | Flag | Purpose |
 |---|---|
-| `-target wasm32-freestanding` | Compiles for freestanding 32-bit WebAssembly without assuming an operating system or POSIX libc. |
-| `-nostdlib` | Excludes standard C runtime libraries (`libc`, `libm`) to keep the resulting WASM binary lightweight (~11 KB). |
-| `-I../../include` | Points to the `win32-svelte` Win32 header stubs (`windows.h`, `windef.h`, `winuser.h`, `wingdi.h`, etc.). |
-| `-Wl,--no-entry` | Tells the WebAssembly linker that there is no standard `_start` or `main()` entry symbol. |
+| `-target wasm32-wasi` | Compiles for 32-bit WebAssembly using Zig's bundled `wasi-libc`. |
+| `-mexec-model=reactor` | Builds a reactor module so the host can keep invoking `WndProc` callbacks after `WinMain`. |
+| `-include ../../include/win32_wasm_shim.h` | Adapts Zig's MinGW-w64 Win32 headers for `wasm32-wasi`. |
 | `-Wl,--export=WinMain` | Exports `WinMain` as a WebAssembly function export so the browser runtime can invoke it. |
-| `-Wl,--export-table` | Exports the WebAssembly indirect function table (`__indirect_function_table`), enabling the TypeScript kernel to dispatch window messages to the C `WndProc` function pointer. |
+| `-Wl,--export-table` | Exports `__indirect_function_table`, enabling the TypeScript kernel to dispatch window messages to the C `WndProc` function pointer. |
+| `-Wl,--import-symbols` | Emits unresolved Win32 calls as WASM imports resolved by `wasm_bridge.ts`. |
 
 ---
 

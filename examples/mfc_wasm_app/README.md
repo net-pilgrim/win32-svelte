@@ -1,6 +1,6 @@
 # 📐 C++ MFC WebAssembly Application
 
-This directory contains a complete, freestanding **C++ Microsoft Foundation Classes (MFC)** application targeting WebAssembly (`wasm32-freestanding`). It compiles classic C++ object-oriented Win32 code directly into a `.wasm` binary using a `Makefile` and `zig c++` or `clang++`.
+This directory contains a **C++ Microsoft Foundation Classes (MFC)** application targeting WebAssembly (`wasm32-wasi` + `wasi-libc` + MinGW-w64 headers via `../../mk/wasm.mk`). It compiles classic C++ object-oriented Win32 code directly into a ~10 KB `.wasm` binary using `zig c++`.
 
 ---
 
@@ -17,7 +17,7 @@ examples/mfc_wasm_app/
 
 ## 🏛️ Features Demonstrated
 
-- **Freestanding C++ (Zero Libc)**: No POSIX emulation or heavyweight runtime dependencies.
+- **Compact C++ on WASI (`wasi-libc` + `-nostdlib++`)**: Uses Zig's bundled `wasi-libc` and MinGW-w64 Win32 headers without linking `libc++`.
 - **Classic MFC Class Hierarchy**:
   - `CObject`: Root object with runtime class identification.
   - `CCmdTarget`: Command and message routing target.
@@ -51,9 +51,8 @@ make
 
 Output:
 ```
-zig c++ -target wasm32-freestanding -nostdlib -fno-exceptions -fno-rtti -I../../include -O2 -Wall main.cpp -Wl,--no-entry -Wl,--export=WinMain -Wl,--export-table -o mfc_app.wasm
+zig c++ -target wasm32-wasi -mexec-model=reactor -fms-extensions -include ../../include/win32_wasm_shim.h -I../../include -isystem <zig>/libc/include/any-windows-any -Os -nostdlib++ -fno-exceptions -fno-rtti -Wall main.cpp -Wl,--strip-debug -Wl,--export=WinMain -Wl,--export-table -Wl,--import-symbols -o mfc_app.wasm
 Built mfc_app.wasm successfully!
--rwxr-xr-x 1 user user 15K mfc_app.wasm
 ```
 
 ### Makefile Targets
@@ -71,13 +70,13 @@ Built mfc_app.wasm successfully!
 
 | Flag | Purpose |
 |---|---|
-| `-target wasm32-freestanding` | Emits 32-bit WebAssembly without host OS or libc assumptions. |
-| `-nostdlib` | Omits standard C/C++ runtimes to keep output compact (~15 KB). |
-| `-fno-exceptions -fno-rtti` | Disables C++ exception tables and heavyweight runtime type information. |
-| `-I../../include` | Includes `afxwin.h` and Win32 header stubs. |
-| `-Wl,--no-entry` | Tells the linker no `_start` or `main()` is required. |
+| `-target wasm32-wasi` | Emits 32-bit WebAssembly linked with Zig's bundled `wasi-libc`. |
+| `-mexec-model=reactor` | Keeps the module alive for message callbacks after `WinMain` returns. |
+| `-nostdlib++ -fno-exceptions -fno-rtti` | Omits `libc++`, C++ exception tables, and RTTI to keep output compact (~10 KB). |
+| `-I../../include` | Includes `afxwin.h` and `win32_wasm_shim.h` overlaid on Zig's MinGW-w64 headers. |
 | `-Wl,--export=WinMain` | Exports `WinMain` entry point for execution. |
 | `-Wl,--export-table` | Exports `__indirect_function_table` so JavaScript can dispatch window messages to `MfcWndProc`. |
+| `-Wl,--import-symbols` | Emits unresolved Win32 calls as WASM imports resolved by `wasm_bridge.ts`. |
 
 ---
 

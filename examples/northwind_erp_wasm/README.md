@@ -1,6 +1,6 @@
 # Northwind Order & Invoice Manager (MFC + .rc + ODBC + JSPI)
 
-Enterprise legacy-migration showcase compiled from freestanding C++ MFC (`<afxwin.h>`, `<sql.h>`) and a Win32 `.rc` resource script to WebAssembly (`wasm32-freestanding`).
+Enterprise legacy-migration showcase compiled from C++ MFC (`<afxwin.h>`, `<sql.h>`) and a Win32 `.rc` resource script to WebAssembly (`wasm32-wasi` + `wasi-libc` + MinGW-w64 headers via `mk/wasm.mk`).
 
 ## Highlights
 - **Zero-rewrite blocking Win32 calls via WebAssembly JSPI**:

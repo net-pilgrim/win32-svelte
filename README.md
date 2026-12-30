@@ -1,6 +1,6 @@
 # win32-svelte
 
-A browser implementation of a subset of the Win32 API, written in TypeScript on Svelte 5 and styled with 98.css. It provides a Windows 98 style desktop, a message-driven window manager, a canvas-backed GDI, a set of supporting subsystems (registry, filesystem, printing, metafiles, MIDI, ODBC, COM), and a bridge that lets C and C++ programs compiled to freestanding WebAssembly run against it.
+A browser implementation of a subset of the Win32 API, written in TypeScript on Svelte 5 and styled with 98.css. It provides a Windows 98 / XP / Modern Fluent desktop, a message-driven window manager with MDI, a canvas-backed GDI, a set of supporting subsystems (registry, filesystem, printing, metafiles, MIDI, ODBC, COM, WASI), and a bridge that lets C and C++ programs compiled to `wasm32-wasi` (using Zig's bundled `wasi-libc` and MinGW-w64 Win32 headers) run directly in the browser.
 
 Demo: https://win32-svelte.pages.dev/
 
@@ -8,9 +8,9 @@ Demo: https://win32-svelte.pages.dev/
 
 > "Why write modern reactive components when you can register a `WNDCLASSEX` and write a 1995-era `WndProc` switch statement in TypeScript?"
 
-This is a prototype. It implements enough of Win32 to run its own samples and the Petzold harness described below. It is not a general Windows compatibility layer, it does not run Windows binaries, and many calls are approximations or stubs. See [Known limitations](#known-limitations) before relying on any behaviour.
+This is an experimental prototype. It implements enough of Win32 and WASI to run its own samples, the Petzold/Prosise harnesses, and untouched upstream C/C++ Win32 applications such as **Frhed** (WinMerge hex editor) and **Wine File Manager** (`winefile`). It is not a general Windows compatibility layer, it does not execute x86 `.exe` binaries, and many calls remain approximations or stubs. See [Known limitations](#known-limitations) before relying on any behaviour.
 
-Status below was last checked on 2026-12-24.
+Status below was last checked on 2026-12-30.
 
 ## What it is for
 
@@ -40,10 +40,9 @@ Open the URL Vite prints, normally `http://localhost:5173`.
 | `npm run build` / `npm run preview` | Production build to `dist/`, and a local preview of it |
 | `npm run deploy` | Build and deploy `dist/` to Cloudflare Pages via Wrangler |
 | `npm run check` | `svelte-check` and `tsc` |
-| `npm test` | Runs 30 test suites in sequence (see [Testing](#testing)) |
+| `npm test` | Runs 32 test suites in sequence (see [Testing](#testing)) |
 | `npm run test:visual` | Playwright tests for the desktop shell |
 | `npm run rc -- <file.rc> -o <out.ts>` | Compile a Win32 resource script |
-| `npm run headers` | Regenerate the C headers in `include/` from the TypeScript constants (`headers:ci` is the CI variant) |
 | `npm run analyze -- <file-or-dir>` | Run the Win32/MFC/PE Migration Readiness Analyzer CLI (`--json` supported) |
 | `npm run build:mspaint` | Build the Windows Paint MFC/Win32 Wasm app (`examples/mspaint_wasm`) |
 | `npm run build:northwind` | Compile `northwind.rc` and build the Northwind ERP MFC+ODBC+JSPI Wasm app |
@@ -64,10 +63,10 @@ flowchart TD
         TS["TypeScript apps (src/samples)"]
         MFC["MFC-style TypeScript (src/win32/mfc)"]
         LUA["Lua 5.3 scripts (fengari)"]
-        WASM["C / C++ compiled to wasm32-freestanding"]
+        WASM["C / C++ compiled to wasm32-wasi (wasi-libc + MinGW-w64)"]
     end
 
-    Bridge["Wasm bridge (src/win32/wasm_bridge.ts): imports for the 'win32' module"]
+    Bridge["Wasm bridge (src/win32/wasm_bridge.ts): 'win32' (746) + 'wasi_snapshot_preview1' (33)"]
 
     subgraph Runtime["Win32 runtime (src/win32)"]
         Kernel["Kernel: HWND table, classes, messages, timers, menus, dialogs"]
@@ -127,19 +126,21 @@ The whole library is importable from `src/win32/index.ts` without the desktop sh
 
 ### C or C++ compiled to WebAssembly
 
-Programs include the headers in `include/` (`windows.h`, `winuser.h`, `wingdi.h`, `commctrl.h`, `mmsystem.h`, `winsock.h`, `wininet.h`, `afxwin.h`, `sql.h` and others, kept in sync with the TypeScript constants by `npm run headers`) and are compiled with Zig or Clang for `wasm32-freestanding` with no C library. Each Win32 function is declared with `import_module("win32")` and implemented in `src/win32/wasm_bridge.ts`, which provides **562** import entries (counting A/W and alias variants). When `enableJspi: true` is set on `Win32WasmRuntime` in a JSPI-capable engine (Chrome, Edge, Firefox, Node 24+), blocking calls (`MessageBox`, `DialogBoxParam`, `GetOpenFileName`, `GetSaveFileName`, `ChooseColor`, `SQLExecDirect`) suspend and resume the Wasm stack synchronously via `WebAssembly.Suspending` / `WebAssembly.promising`. The module must export `WinMain` and its function table, which is how the TypeScript side calls back into C/C++ window procedures.
+Shared toolchain settings live in `mk/wasm.mk`. Programs compile with Zig (`zig cc` / `zig c++`) targeting **`wasm32-wasi`** (`-mexec-model=reactor`) against Zig's bundled **`wasi-libc`** and **MinGW-w64 Win32 headers** (`libc/include/any-windows-any`), paired with the thin shim headers in `include/` (`win32_wasm_shim.h`, `afxwin.h`, `windows.h`). Win32 APIs resolve against `src/win32/wasm_bridge.ts` (**746** bridged Win32 import entries across `win32`/`env` plus **33** `wasi_snapshot_preview1` imports). When `enableJspi: true` is set on `Win32WasmRuntime` in a JSPI-capable engine (Chrome, Edge, Firefox, Node 24+), blocking calls (`MessageBox`, `DialogBoxParam`, `GetOpenFileName`, `GetSaveFileName`, `ChooseColor`, `SQLExecDirect`) suspend and resume the Wasm stack synchronously via `WebAssembly.Suspending` / `WebAssembly.promising`. Modules export `WinMain` and their indirect function table so the TypeScript kernel can invoke C/C++ window procedures.
 
 ```bash
-make -C examples/simple_c_app        # C example
-make -C examples/mfc_wasm_app        # C++ MFC example
-npm run build:mspaint                # Windows Paint (MFC/Win32, 57 KB)
-npm run build:northwind              # Northwind ERP (MFC + .rc + ODBC + JSPI, 14 KB)
-npm run build:waveplayer             # WavePlayer (MFC + waveOut + AudioWorklet, 18 KB)
+make -C examples/simple_c_app        # C example (3.2 KB)
+make -C examples/mfc_wasm_app        # C++ MFC example (9.6 KB)
+npm run build:mspaint                # Windows Paint (MFC/Win32, 47 KB)
+npm run build:northwind              # Northwind ERP (MFC + .rc + ODBC + JSPI, 16 KB)
+npm run build:waveplayer             # WavePlayer (MFC + waveOut + AudioWorklet, 20 KB)
+make -C harness/wine                 # Wine apps incl. winefile.wasm (50 KB)
+make -C harness/frhed                # Upstream WinMerge Frhed hex editor (207 KB)
 ```
 
-The Makefiles use `-target wasm32-freestanding -nostdlib -I../../include -O2`, with link flags `--no-entry --export=WinMain --export-table`. `howto-wasm.md` has the full walkthrough. A built program can be launched by double-clicking it in the Explorer sample, from the Start menu, by dragging a `.wasm` file into the Explorer window, or from a VFS path.
+`mk/wasm.mk` uses `-target wasm32-wasi -mexec-model=reactor -fms-extensions -include include/win32_wasm_shim.h -Iinclude -isystem <zig-mingw-w64> -Os`, with link flags `-Wl,--strip-debug -Wl,--export=WinMain -Wl,--export-table -Wl,--import-symbols`. `howto-wasm.md` has the full walkthrough. A built program can be launched by double-clicking it in the Explorer sample, from the Desktop or Start menu, by dragging a `.wasm` file into the Explorer window, or from a VFS path.
 
-Because there is no libc, programs needing the C or C++ standard library (printf, malloc, STL) get only the small shims in `include/` (`stdio.h`, `string.h`, `stdlib.h`, `malloc.h`, `math.h`, `wchar.h` and similar). Larger C++ code bases would need a real libc and a different build setup, which this repository does not provide.
+C programs get a real C standard library via `wasi-libc` (`malloc`, `stdio`, `string`, `stdlib`, `math`, `time`, etc.) backed by the 33 WASI preview1 host imports. C++ builds currently pass `-nostdlib++ -fno-exceptions -fno-rtti`, so C-with-classes and `include/afxwin.h` MFC code compile cleanly (including 50+ `.cpp` files in upstream Frhed), while C++ STL (`libc++`), exceptions, and RTTI are not yet linked.
 
 ## Subsystem coverage
 
@@ -148,7 +149,7 @@ Because there is no libc, programs needing the C or C++ standard library (printf
 | Window manager | `kernel.svelte.ts` | HWND table, `RegisterClassEx`, `CreateWindowEx`, synchronous `SendMessage`, queued `PostMessage`, `SetTimer`, menus, `MessageBox`, drag and drop of files | Client and window rectangles are approximate. `AdjustWindowRectEx` and `ScreenToClient` are minimal |
 | Dialogs and resources | `dialog.ts`, `src/rc/` | `.rc` compiler (lexer, preprocessor, parser, emitter, Vite plugin), `DialogBoxParam`/`CreateDialogParam`, `LoadMenu`, string tables, dialog units | Only the resource syntax the tests and samples use is covered |
 | GDI | `gdi.ts` | Canvas-backed device contexts, pens and brushes, lines, rectangles, ellipses, polygons, text | Output is not pixel-exact against Windows |
-| Common controls | `ui/Control.svelte` | Buttons, edit, static, combo box, progress bar, trackbar, tab, tree view, list view (report mode), status bar, SysLink | No image lists, no tree label editing, no list column reordering |
+| Common controls | `ui/Control.svelte` | Buttons, edit, static, combo box, standard & owner-draw `LISTBOX` (native Svelte DOM via `WM_DRAWITEM` recording), `SysHeader32`, `ToolbarWindow32`, progress bar, trackbar, tab, tree view, list view (report mode), status bar, SysLink, MDI (`MDICLIENT`) | No tree label editing or drag-reordering of list columns |
 | Metafiles | `metafile_svg.ts` | EMF and WMF parsers that render to SVG, a live metafile recorder, canvas playback | Five harness programs (Emf8 to Emf12) currently fail, see below |
 | Registry | `registry.ts` | `advapi32` registry over `localStorage` with an in-memory fallback, all standard hives, `.reg` import and export, a `REGEDIT` sample | Persistence is per browser profile |
 | Filesystem | `vfs.ts` | Virtual drives backed by the Origin Private File System with an in-memory fallback, file import and export | Handle-based file I/O and directory enumeration are listed as open in `TODO.md` |
@@ -165,9 +166,10 @@ Because there is no libc, programs needing the C or C++ standard library (printf
 
 ## Sample applications
 
-The Start menu (defined in `startmenu.json`, supporting nested submenus and Win32 `&` accelerator mnemonics) lists:
+The Desktop and Start menu (defined in `startmenu.json`, supporting nested submenus and Win32 `&` accelerator mnemonics) include:
+- **Untouched upstream C/C++ Win32 Wasm apps**: **Frhed Hex Editor** (`harness/frhed/`, WinMerge/frhed, 50+ C++ files -> 207 KB `.wasm` with live hex editing, undo, and VFS save), **Wine File Manager** (`harness/wine/src/winefile/`, untouched `winefile.c` -> 50 KB `.wasm` MDI app with native Svelte panes, headers, and toolbars), plus Wine **Calculator**, **Notepad**, **WineMine**, and **Clock**.
 - **MFC/Win32 Wasm showcase apps**: **Paint (MFC WASM)** (`examples/mspaint_wasm/`, 16 tools, 28-color palette, BMP Open/Save), **Northwind ERP (MFC+ODBC+JSPI)** (`examples/northwind_erp_wasm/`, compiled `.rc` modal dialogs, live ODBC CRUD, CSV export, and live Classic ↔ Modern Fluent skin toggle), **WavePlayer (AudioWorklet WASM)** (`examples/waveplayer_wasm/`, real-time DSP synth + RIFF `.wav` playback over `waveOut*` AudioWorklet), **Controls Sampler (WASM C99)** (`examples/controls_sampler/`), and **Prosise MFC 2e (WASM)** apps (`Hello`, `Ruler`, `Accel`, `Tic-Tac-Toe`, `MouseCap`).
-- **Desktop & tooling apps**: **Migration Readiness Analyzer** (drag-and-drop `.cpp`/`.rc`/`.wasm`/`.exe` compatibility scorer), Windows Explorer, Registry Editor, Monaco Code Editor, Notepad, Calculator, Minesweeper, GDI Paint, Control Gallery, MFC Scribble, RC Compiler Demo, ODBC Administrator, ISQL Query Tool, Lua 5.3 Command Center, DOOM 95, HWND Tree Inspector, and Wine/Petzold demos.
+- **Desktop & tooling apps**: **Migration Readiness Analyzer** (drag-and-drop `.cpp`/`.rc`/`.wasm`/`.exe` compatibility scorer), Windows Explorer, Registry Editor, Monaco Code Editor, Notepad, Calculator, Minesweeper, GDI Paint, Control Gallery, MFC Scribble, RC Compiler Demo, ODBC Administrator, ISQL Query Tool, Lua 5.3 Command Center, DOOM 95, HWND Tree Inspector, and Petzold demos.
 
 The shell supports live theme switching (`classic`, `xp-blue`, `xp-olive`, `xp-silver`, and `modern` Fluent) via the desktop theme switcher or `HKCU\Software\win32-svelte\Theme` in the registry, plus CSS variables on `StartMenu` (`--win98-menu-bg`, `--win98-menu-color`, `--win98-highlight`, `--win98-highlight-text`, `--win98-menu-disabled`, `--win98-focus-outline`, `--win98-font-family`). Its `flat` prop (default `true`) switches between flat and beveled entries, and it supports keyboard navigation.
 
@@ -177,12 +179,14 @@ The shell supports live theme switching (`classic`, `xp-blue`, `xp-olive`, `xp-s
 
 | Layer | Uncompressed | Gzipped / Notes |
 |---|---:|---|
-| **Core Win32 + MFC + Svelte runtime** (`kernel.svelte` + `index.js` + `index.css` + `waveout-processor.js`) | **~1.15 MB** | **~355 KB gzipped** (562 bridged Win32/GDI/ODBC/COM/Registry/Audio APIs) |
-| **Compiled C++ MFC Wasm apps** (`-nostdlib`, stripped) | | |
-| — `northwind_erp.wasm` (MFC + `.rc` + ODBC + JSPI + Print) | **14 KB** | ~6 KB gzipped |
-| — `waveplayer.wasm` (MFC + `waveOut` + DSP + WAV I/O) | **18 KB** | ~8 KB gzipped |
-| — `controls_sampler.wasm` (Win32 Common Controls) | **27 KB** | ~10 KB gzipped |
-| — `mspaint.wasm` (16 tools, DIB, flood fill, BMP Open/Save) | **57 KB** | ~22 KB gzipped |
+| **Core Win32 + MFC + Svelte runtime** (`kernel.svelte` + `index.js` + `index.css` + `waveout-processor.js`) | **~1.15 MB** | **~355 KB gzipped** (746 Win32 + 33 WASI preview1 bridged APIs) |
+| **Compiled C/C++ Wasm apps** (`wasm32-wasi`, stripped) | | |
+| — `controls_sampler.wasm` (Win32 Common Controls) | **12 KB** | ~5 KB gzipped |
+| — `northwind_erp.wasm` (MFC + `.rc` + ODBC + JSPI + Print) | **16 KB** | ~7 KB gzipped |
+| — `waveplayer.wasm` (MFC + `waveOut` + DSP + WAV I/O) | **20 KB** | ~9 KB gzipped |
+| — `mspaint.wasm` (16 tools, DIB, flood fill, BMP Open/Save) | **47 KB** | ~20 KB gzipped |
+| — `winefile.wasm` (untouched upstream Wine File Manager, MDI) | **50 KB** | ~22 KB gzipped |
+| — `frhed.wasm` (untouched upstream WinMerge Frhed, 50+ C++ files) | **207 KB** | ~85 KB gzipped |
 | **Optional demo payloads** (not required in a production SDK build) | **~22.4 MB** | Monaco Editor (~14 MB), `doom.wasm` (6.6 MB), Wine demos (1.8 MB), Lua host (233 KB) |
 | **Full `dist/` with all demos** | **25 MB** | Removing optional demos yields a **< 1.5 MB static bundle** |
 | **Runtime source** (`src/win32/` + `src/rc/`) | **38,814 LOC** | Zero Windows servers; deploys as static files on any CDN |
@@ -202,41 +206,42 @@ Compared with Citrix / Azure Virtual Desktop ($30–$100/user/month + Windows CA
 - **Enterprise-ready browser target**: Corporate IT standardizes on Chrome and Edge (both Chromium/V8 with native WebAssembly JSPI, alongside Firefox), so synchronous blocking Win32 calls work out of the box across managed enterprise fleets.
 - **Active foundation, clear next milestones**: This is an early foundation rather than a final SDK—next milestones toward production adoption are expanded MFC (`CDialog`/`DDX`/`CRecordset`), parameterized ODBC (`SQLPrepare`/`SQLBindParameter`) over an authenticated HTTPS SQL proxy, and publishing the ~355 KB core runtime as a standalone package separate from the optional demos (Monaco, DOOM).
 
-## Petzold & third-party harness
+## Petzold, Wine & third-party harness
 
 `harness/` contains build harnesses for third-party Win32 codebases:
+- `harness/frhed/`: references the WinMerge **Frhed** hex editor via git submodule (`harness/frhed/frhed`), compiled to `public/wasm-demo/frhed.wasm`.
+- `harness/wine/`: classic LGPL Wine apps (`clock`, `notepad`, `calc`, `winemine`, and untouched `winefile`) hosted in `harness/wine/src`, with prebuilt `.wasm` binaries in `public/wasm-demo/`.
 - `harness/petzold/`: references Charles Petzold's *Programming Windows* (5th edition) via the [`yottaawesome/programming-windows-5th-edition`](https://github.com/yottaawesome/programming-windows-5th-edition) git submodule (`harness/petzold/programming-windows-5th-edition`).
 - `harness/prosise/`: references Jeff Prosise's *Programming Windows with MFC* (2nd edition) via the [`tslothorst/MFC`](https://github.com/tslothorst/MFC) git submodule (`harness/prosise/MFC`).
-- `harness/wine/`: classic LGPL Wine apps (`clock`, `notepad`, `calc`, `winemine`) hosted in `harness/wine/src`, with prebuilt `.wasm` binaries in `public/wasm-demo/`.
 
-To initialize the Petzold and Prosise submodules and build locally (requires Zig 0.13.0+, GNU make, and Node.js):
+To initialize the submodules and build locally (requires Zig 0.13.0+, GNU make, and Node.js):
 
 ```bash
 git submodule update --init
-make -C harness petzold prosise
+make -C harness petzold prosise wine frhed
 npm run sync:wasm
 ```
 
-Built Petzold `.wasm`/`.emf` binaries and `manifest.json` are copied to `public/wasm-demo/` (gitignored except for the 4 Wine `.wasm` binaries) and discovered dynamically by Explorer and the Start Menu. See `harness/README.md` for details and headless auditing (`npx tsx -r ./src/test_setup.cjs scripts/audit_wasm_apps.ts`).
+Built Petzold `.wasm`/`.emf` binaries and `manifest.json` are copied to `public/wasm-demo/` (gitignored except for the 6 prebuilt Wine + Frhed `.wasm` binaries) and discovered dynamically by Explorer and the Start Menu. See `harness/README.md` for details and headless auditing (`npx tsx -r ./src/test_setup.cjs scripts/audit_wasm_apps.ts`).
 
 ## Known limitations
 
 1. **The message loop for Wasm programs is not a real blocking loop (though blocking modals work under JSPI).** In `wasm_bridge.ts`, `GetMessageA` returns 0 immediately, `TranslateMessage` and `DispatchMessageA` are logged no-ops, and `PeekMessageA` reports `WM_QUIT` after 25 calls. `WinMain` therefore returns straight away and the TypeScript kernel dispatches messages afterwards. With `enableJspi: true` on JSPI-capable runtimes (Chrome/Edge/Firefox/Node 24), synchronous blocking calls (`MessageBox`, `DialogBoxParam`, `GetOpenFileName`, `GetSaveFileName`, `ChooseColor`, `SQLExecDirect`) suspend and resume the Wasm stack; browsers without JSPI fall back to async callbacks or `OFN_ENABLEHOOK`.
 2. **Unimplemented calls usually log and continue.** A stubbed call writes a `[WASM STUB]` line to the console and returns a default value. It does not stop the program, so silent divergence is possible.
-3. **Fidelity is approximate.** Text metrics come from canvas, window geometry is simplified, and drawing is not pixel-exact.
+3. **Fidelity is approximate.** Canvas text metrics, window geometry, and owner-draw layouts are close approximations rather than pixel-identical Windows rendering.
 4. **Library and network calls are stubs.** See the coverage table.
-5. **Coverage is limited to what the samples and harness need.** 562 functions are exposed to Wasm modules, against thousands in the real API.
-6. **No full C library.** See the Wasm section above.
+5. **Coverage is limited to what the samples and harness need.** 746 Win32 functions + 33 WASI preview1 functions are exposed to Wasm modules, against thousands in the full Windows API.
+6. **C++ STL / exceptions / RTTI are not linked yet.** C code uses Zig's real `wasi-libc`, while C++ currently builds with `-nostdlib++ -fno-exceptions -fno-rtti`.
 7. **Accelerator tables, mnemonic underlines and tab-stop navigation are only partly implemented.**
 
 ## Testing
 
 ```bash
-npm test            # 30 suites in sequence
+npm test            # 32 suites in sequence
 npm run test:visual # Playwright desktop-shell tests
 ```
 
-`npm test` covers the VFS, print spooler, ODBC, Wasm bridge, Lua, `.rc` compiler, Start menu, Monaco editor, common dialogs, MFC layer, registry, window lifecycle, metafile, MIDI, Wine, DOOM, VB6, import snapshot lock, themes, Controls Sampler, MSPaint Wasm, JSPI/ODBC Northwind ERP, Migration Readiness Analyzer, WavePlayer AudioWorklet, and optional submodule harness suites. Suites that depend on locally built Petzold or Prosise binaries (`harness/petzold/build/`, `public/wasm-demo/`, `public/wasm/Prosise*.wasm`) skip cleanly when those binaries are not built. A CI workflow (`.github/workflows/headers.yml`) regenerates and verifies the C headers on changes under `src/win32`, `src/rc`, `include` and `scripts`.
+`npm test` covers the VFS, print spooler, ODBC, Wasm bridge, Lua, `.rc` compiler, Start menu, Monaco editor, common dialogs, MFC layer, registry, window lifecycle, metafile, MIDI, Wine (`clock`, `winemine`, `notepad`, `calc`, `winefile`), Frhed hex editor, DOOM, VB6, import snapshot lock, themes, Controls Sampler, MSPaint Wasm, JSPI/ODBC Northwind ERP, Migration Readiness Analyzer, WavePlayer AudioWorklet, and optional submodule harness suites. Suites that depend on locally built Petzold or Prosise binaries (`harness/petzold/build/`, `public/wasm-demo/`, `public/wasm/Prosise*.wasm`) skip cleanly when those binaries are not built. A CI workflow (`.github/workflows/headers.yml`) compiles all 6 C/C++ WASM example apps with Zig (`wasm32-wasi` + MinGW-w64 + `wasi-libc`) and runs `npm test`, `npm run check`, and `npm run build` on changes under `src/win32`, `src/rc`, `include`, `mk`, and `examples`.
 
 ## Repository layout
 
@@ -250,11 +255,12 @@ src/win32/            runtime: kernel, GDI, dialogs, VFS, registry, print, ODBC,
 src/rc/               resource script compiler and Vite plugin
 src/samples/          sample applications
 src/wasm/             sample C app and embedding script
-include/              generated Win32 C headers and libc shims
-harness/              Petzold & Prosise (git submodules), Wine sources and build files, chapter scanner
-examples/             standalone C, C++ MFC, TypeScript MFC, and Controls Sampler projects
-scripts/              header generator, Wasm manifest generator, headless audit
-public/wasm-demo/     Wine binaries plus locally built Petzold binaries and manifest (gitignored)
+include/              Win32 WASM shim (`win32_wasm_shim.h`), C++ MFC (`afxwin.h`), and MinGW-w64 glue
+mk/                   shared `wasm32-wasi` + Zig MinGW-w64 + `wasi-libc` toolchain definitions (`wasm.mk`)
+harness/              Frhed, Wine, Petzold & Prosise harnesses and chapter scanner
+examples/             standalone C, C++ MFC, MSPaint, Northwind ERP, WavePlayer, and Controls Sampler projects
+scripts/              Wasm manifest generator, migration readiness analyzer CLI, headless audit
+public/wasm-demo/     prebuilt Wine & Frhed binaries plus locally built Petzold binaries and manifest (gitignored)
 tests/                Playwright specs
 howto-wasm.md         guide to building Wasm applications
 TODO.md               exploration notes and roadmap (items are checked off as done)

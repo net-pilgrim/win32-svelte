@@ -1,8 +1,9 @@
 # 🧪 Win32-Svelte Test Harness Suite
 
-This directory contains three subdirectories for testing `win32-svelte` with real-world Win32 C applications:
+This directory contains four subdirectories for testing `win32-svelte` with real-world Win32 C/C++ applications:
+- **`frhed/`**: WinMerge **Frhed** hex editor (50+ untouched upstream C++ files -> `frhed.wasm`).
+- **`wine/`**: Classic Wine Win32 applications (`clock`, `winemine`, `notepad`, `calc`, and untouched `winefile`).
 - **`petzold/`**: Charles Petzold's classic **Programming Windows (5th Edition)** (Chapters 01 through 23).
-- **`wine/`**: Classic Wine Win32 applications (`clock`, `winemine`, `notepad`, `calc`).
 - **`prosise/`**: MFC applications from Jeff Prosise's **Programming Windows 95 with MFC**.
 
 ---
@@ -35,24 +36,29 @@ Every chapter exercises specific subsystems of the Win32 API:
 
 ## 🛠️ How It Works
 
-1. **Freestanding Compilation (`wasm32-freestanding`)**:
-   Each C source file is compiled with `clang` into freestanding WebAssembly without linking against POSIX or glibc (`-nostdlib`, `-fno-builtin`, `-Wl,--no-entry`).
-2. **Win32 C Headers (`include/`)**:
-   Applications include standard Win32 headers (`<windows.h>`, `<commctrl.h>`, `<mmsystem.h>`, `<winsock2.h>`, `<wininet.h>`). The prototypes in `include/` annotate Win32 APIs with `__attribute__((import_module("win32"), import_name("...")))`.
+1. **WASI + MinGW-w64 Compilation (`wasm32-wasi`)**:
+   Shared settings in `mk/wasm.mk` compile C/C++ sources with `zig cc` / `zig c++` for `wasm32-wasi` (`-mexec-model=reactor`), linking Zig's bundled `wasi-libc` and compiling against Zig's real MinGW-w64 Win32 headers (`libc/include/any-windows-any`). C++ builds pass `-nostdlib++ -fno-exceptions -fno-rtti`.
+2. **Win32 Shim & Bridge (`include/win32_wasm_shim.h`, `src/win32/wasm_bridge.ts`)**:
+   Applications include standard Win32 headers (`<windows.h>`, `<commctrl.h>`, `<mmsystem.h>`, `<winsock2.h>`, `<wininet.h>`). Unresolved Win32 symbols are imported from `win32`/`env` (746 bridged APIs) alongside 33 `wasi_snapshot_preview1` imports.
 3. **Execution in `win32-svelte`**:
-   The compiled `.wasm` files reside in `public/wasm-demo/`. When an app is double-clicked in Windows Explorer or launched from the Start Menu, `Win32WasmRuntime` instantiates the module, provides the imports via `wasm_bridge.ts`, and invokes `WinMain()`.
+   The compiled `.wasm` files reside in `public/wasm-demo/`. When an app is double-clicked in Windows Explorer or launched from the Desktop/Start Menu, `Win32WasmRuntime` instantiates the module, provides the imports via `wasm_bridge.ts`, and invokes `WinMain()`.
 
 ---
 
 ## 🏗️ Building the Harness and Targets
 
 ### Prerequisites
-* `zig` (0.13.0+) with WebAssembly target support (`wasm32-freestanding`).
+* `zig` (0.13.0+) with WebAssembly target support (`wasm32-wasi`).
 * GNU `make`.
 * Node.js (with `npx tsx`).
 
-### Source Setup (Decoupled Book Submodules)
-Petzold and Prosise sources and compiled binaries are decoupled via git submodules rather than hosted directly in this repository:
+### Source Setup (Decoupled Submodules & Upstream Sources)
+Petzold, Prosise, and Frhed sources are referenced via git submodules rather than copied directly:
+* **Frhed Hex Editor** — git submodule at `harness/frhed/frhed`:
+  ```bash
+  git submodule update --init harness/frhed/frhed
+  make -C harness frhed
+  ```
 * **Petzold (5th Edition)** — git submodule (`yottaawesome/programming-windows-5th-edition`) at `harness/petzold/programming-windows-5th-edition`:
   ```bash
   git submodule update --init harness/petzold/programming-windows-5th-edition
@@ -64,15 +70,16 @@ Petzold and Prosise sources and compiled binaries are decoupled via git submodul
   git submodule update --init harness/prosise/MFC
   make -C harness prosise
   ```
-* **Wine Apps** — LGPL sources (`calc`, `clock`, `notepad`, `winemine`) are included directly in `harness/wine/src`:
+* **Wine Apps** — LGPL sources (`calc`, `clock`, `notepad`, `winemine`, `winefile`) are included directly in `harness/wine/src`:
   ```bash
   make -C harness wine
   npm run sync:wasm
   ```
 
 ### Top-Level Build Targets (`make -C harness`)
-* `petzold`: Build Petzold C++ applications (Chapters 01–23) from the submodule.
-* `wine`: Build Wine Win32 applications from `harness/wine/src`.
+* `frhed`: Build upstream WinMerge Frhed hex editor (`public/wasm-demo/frhed.wasm`).
+* `wine`: Build Wine Win32 applications (`clock`, `winemine`, `notepad`, `calc`, `winefile`) from `harness/wine/src`.
+* `petzold`: Build Petzold C applications (Chapters 01–23) from the submodule.
 * `prosise`: Build Prosise MFC 2e applications from the submodule into `public/wasm/`.
 * `copy-wasm-files`: Copy compiled Wasm binaries and EMF files to `public/wasm-demo/` and regenerate `public/wasm-demo/manifest.json`.
 * `clean`: Clean build artifacts.
