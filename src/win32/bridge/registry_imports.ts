@@ -4,6 +4,9 @@ import {
   RegCloseKey,
   RegQueryValueEx,
   RegSetValueEx,
+  RegDeleteKey,
+  RegDeleteValue,
+  RegEnumValue,
 } from "../registry";
 import { kernel, type Win32Theme } from "../kernel.svelte";
 
@@ -110,6 +113,167 @@ export function createRegistryImports(ctx: RegistryBridgeContext) {
 
     RegCloseKey: (hKey: number) => {
       return RegCloseKey(hKey);
+    },
+
+    RegCreateKeyW: (hKey: number, lpSubKeyPtr: number, phkResultPtr: number) => {
+      const subKey = lpSubKeyPtr && ctx.memory ? ctx.readWideString(lpSubKeyPtr) : "";
+      const phk = { val: 0 };
+      const status = RegCreateKeyEx(hKey, subKey, 0, "", 0, 0xf003f, null, phk, { val: 0 });
+      if (status === 0 && phkResultPtr && ctx.memory) {
+        new DataView(ctx.memory.buffer).setUint32(phkResultPtr, phk.val, true);
+      }
+      return status;
+    },
+
+    RegDeleteKeyW: (hKey: number, lpSubKeyPtr: number) => {
+      const subKey = lpSubKeyPtr && ctx.memory ? ctx.readWideString(lpSubKeyPtr) : "";
+      return RegDeleteKey(hKey, subKey);
+    },
+
+    RegDeleteValueW: (hKey: number, lpValueNamePtr: number) => {
+      const valName = lpValueNamePtr && ctx.memory ? ctx.readWideString(lpValueNamePtr) : "";
+      return RegDeleteValue(hKey, valName);
+    },
+
+    RegEnumValueW: (
+      hKey: number,
+      dwIndex: number,
+      lpValueNamePtr: number,
+      lpcchValueNamePtr: number,
+      _lpReserved: number,
+      lpTypePtr: number,
+      lpDataPtr: number,
+      lpcbDataPtr: number
+    ) => {
+      const nameOut = { val: "" };
+      const typeOut = { val: 0 };
+      const dataOut = { val: null as any };
+      const status = RegEnumValue(hKey, dwIndex, nameOut, typeOut, dataOut);
+      if (status !== 0 || !ctx.memory) return status;
+      const dv = new DataView(ctx.memory.buffer);
+      if (lpValueNamePtr && lpcchValueNamePtr) {
+        const maxCh = dv.getUint32(lpcchValueNamePtr, true);
+        const written = ctx.writeWideString(lpValueNamePtr, nameOut.val, maxCh);
+        dv.setUint32(lpcchValueNamePtr, written, true);
+      }
+      if (lpTypePtr) dv.setUint32(lpTypePtr, typeOut.val, true);
+      if (lpcbDataPtr) {
+        const maxBytes = dv.getUint32(lpcbDataPtr, true);
+        if (typeOut.val === 4 /* REG_DWORD */) {
+          if (lpDataPtr && maxBytes >= 4) dv.setUint32(lpDataPtr, Number(dataOut.val) >>> 0, true);
+          dv.setUint32(lpcbDataPtr, 4, true);
+        } else {
+          const str = String(dataOut.val ?? "");
+          const needed = (str.length + 1) * 2;
+          if (lpDataPtr && maxBytes >= 2) ctx.writeWideString(lpDataPtr, str, Math.floor(maxBytes / 2));
+          dv.setUint32(lpcbDataPtr, needed, true);
+        }
+      }
+      return 0;
+    },
+
+    RegQueryValueW: (hKey: number, lpSubKeyPtr: number, lpDataPtr: number, lpcbDataPtr: number) => {
+      const subKey = lpSubKeyPtr && ctx.memory ? ctx.readWideString(lpSubKeyPtr) : "";
+      let targetKey = hKey;
+      let opened = false;
+      if (subKey) {
+        const phk = { val: 0 };
+        const st = RegOpenKeyEx(hKey, subKey, 0, 0x20019, phk);
+        if (st !== 0) return st;
+        targetKey = phk.val;
+        opened = true;
+      }
+      const dataOut = { val: null as any };
+      const st = RegQueryValueEx(targetKey, "", 0, { val: 0 }, dataOut);
+      if (opened) RegCloseKey(targetKey);
+      if (st !== 0 || !ctx.memory) return st;
+      const str = String(dataOut.val ?? "");
+      const needed = (str.length + 1) * 2;
+      const dv = new DataView(ctx.memory.buffer);
+      if (lpcbDataPtr) {
+        const maxBytes = dv.getUint32(lpcbDataPtr, true);
+        if (lpDataPtr && maxBytes >= 2) ctx.writeWideString(lpDataPtr, str, Math.floor(maxBytes / 2));
+        dv.setUint32(lpcbDataPtr, needed, true);
+      }
+      return 0;
+    },
+
+    RegSetValueW: (hKey: number, lpSubKeyPtr: number, dwType: number, lpDataPtr: number, cbData: number) => {
+      const subKey = lpSubKeyPtr && ctx.memory ? ctx.readWideString(lpSubKeyPtr) : "";
+      let targetKey = hKey;
+      let opened = false;
+      if (subKey) {
+        const phk = { val: 0 };
+        const st = RegCreateKeyEx(hKey, subKey, 0, "", 0, 0xf003f, null, phk, { val: 0 });
+        if (st !== 0) return st;
+        targetKey = phk.val;
+        opened = true;
+      }
+      const val = lpDataPtr && ctx.memory ? ctx.readWideString(lpDataPtr) : "";
+      const st = RegSetValueEx(targetKey, "", 0, dwType || 1, val, cbData);
+      if (opened) RegCloseKey(targetKey);
+      return st;
+    },
+
+    SHGetValueW: (
+      hKey: number,
+      pszSubKeyPtr: number,
+      pszValuePtr: number,
+      pdwTypePtr: number,
+      pvDataPtr: number,
+      pcbDataPtr: number
+    ) => {
+      const subKey = pszSubKeyPtr && ctx.memory ? ctx.readWideString(pszSubKeyPtr) : "";
+      const valName = pszValuePtr && ctx.memory ? ctx.readWideString(pszValuePtr) : "";
+      const phk = { val: 0 };
+      const st = RegOpenKeyEx(hKey, subKey, 0, 0x20019, phk);
+      if (st !== 0) return st;
+      const typeOut = { val: 0 };
+      const dataOut = { val: null as any };
+      const qst = RegQueryValueEx(phk.val, valName, 0, typeOut, dataOut);
+      RegCloseKey(phk.val);
+      if (qst !== 0 || !ctx.memory) return qst;
+      const dv = new DataView(ctx.memory.buffer);
+      if (pdwTypePtr) dv.setUint32(pdwTypePtr, typeOut.val, true);
+      if (pcbDataPtr) {
+        const maxBytes = dv.getUint32(pcbDataPtr, true);
+        if (typeOut.val === 4 /* REG_DWORD */) {
+          if (pvDataPtr && maxBytes >= 4) dv.setUint32(pvDataPtr, Number(dataOut.val) >>> 0, true);
+          dv.setUint32(pcbDataPtr, 4, true);
+        } else {
+          const str = String(dataOut.val ?? "");
+          if (pvDataPtr && maxBytes >= 2) ctx.writeWideString(pvDataPtr, str, Math.floor(maxBytes / 2));
+          dv.setUint32(pcbDataPtr, (str.length + 1) * 2, true);
+        }
+      }
+      return 0;
+    },
+
+    SHSetValueW: (
+      hKey: number,
+      pszSubKeyPtr: number,
+      pszValuePtr: number,
+      dwType: number,
+      pvDataPtr: number,
+      cbData: number
+    ) => {
+      const subKey = pszSubKeyPtr && ctx.memory ? ctx.readWideString(pszSubKeyPtr) : "";
+      const valName = pszValuePtr && ctx.memory ? ctx.readWideString(pszValuePtr) : "";
+      const phk = { val: 0 };
+      const st = RegCreateKeyEx(hKey, subKey, 0, "", 0, 0xf003f, null, phk, { val: 0 });
+      if (st !== 0) return st;
+      let val: any = "";
+      if (pvDataPtr && ctx.memory) {
+        val = dwType === 4 ? new DataView(ctx.memory.buffer).getUint32(pvDataPtr, true) : ctx.readWideString(pvDataPtr);
+      }
+      const sst = RegSetValueEx(phk.val, valName, 0, dwType, val, cbData);
+      RegCloseKey(phk.val);
+      return sst;
+    },
+
+    SHDeleteEmptyKeyW: (hKey: number, pszSubKeyPtr: number) => {
+      const subKey = pszSubKeyPtr && ctx.memory ? ctx.readWideString(pszSubKeyPtr) : "";
+      return RegDeleteKey(hKey, subKey);
     },
 
     RegQueryValueExW: (

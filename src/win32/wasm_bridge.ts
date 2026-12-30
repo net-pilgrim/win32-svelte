@@ -40,6 +40,7 @@ import { gdiApis } from "./bridge/gdi";
 import { userCoreApis } from "./bridge/user_core";
 import { odbcApis } from "./bridge/odbc_imports";
 import { win32UtilsApis } from "./bridge/win32_utils";
+import { shlwapiOleApis } from "./bridge/shlwapi_ole";
 import { createWasiImports } from "./bridge/wasi";
 
 import type { BridgeContext } from "./bridge/context";
@@ -622,6 +623,7 @@ export class Win32WasmRuntime implements BridgeContext {
 
       // --- Standard Win32 Utility & Shlwapi Helpers ---
       ...win32UtilsApis(this),
+      ...shlwapiOleApis(this),
     };
 
     if (this.jspiEnabled) {

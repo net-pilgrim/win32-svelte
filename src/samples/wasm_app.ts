@@ -7,6 +7,7 @@ import winemineResources from "../resources/winemine_rc";
 import notepadResources from "../resources/notepad_rc";
 import winecalcResources from "../resources/winecalc_rc";
 import northwindResources from "../resources/northwind_rc";
+import frhedResources from "../resources/frhed_rc";
 
 let wasmInstanceCount = 0;
 
@@ -24,7 +25,10 @@ export async function StartWasmApp(
     else if (lower.includes("notepad")) bundle = notepadResources;
     else if (lower.includes("mine")) bundle = winemineResources;
     else if (lower.includes("clock")) bundle = clockResources;
-    else if (lower.includes("northwind")) {
+    else if (lower.includes("frhed")) {
+      bundle = frhedResources;
+      enableJspi = true;
+    } else if (lower.includes("northwind")) {
       bundle = northwindResources;
       enableJspi = true;
     } else if (lower.includes("waveplayer")) {

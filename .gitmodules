@@ -4,3 +4,6 @@
 [submodule "harness/prosise/MFC"]
 	path = harness/prosise/MFC
 	url = https://github.com/tslothorst/MFC.git
+[submodule "harness/frhed/frhed"]
+	path = harness/frhed/frhed
+	url = https://github.com/WinMerge/frhed.git

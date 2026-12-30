@@ -21,3 +21,4 @@ export * from "./bitmaps_dibs";
 export * from "./common_dialogs";
 export * from "./gdi";
 export * from "./user_core";
+export * from "./shlwapi_ole";

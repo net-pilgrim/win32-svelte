@@ -294,6 +294,8 @@ export class Win32Kernel {
       dwExStyle: exStyle,
     };
 
+    this.SendMessage(hwnd, 0x0081 /* WM_NCCREATE */, 0, createStruct as any);
+
     const res = this.SendMessage(hwnd, WM_CREATE, 0, createStruct as any);
     if (res === -1) {
       this.DestroyWindow(hwnd);
@@ -386,14 +388,16 @@ export class Win32Kernel {
     const win = this.getWindow(hwnd);
     if (!win) return false;
 
+    // Win32 order: send WM_DESTROY to parent before destroying children, then WM_NCDESTROY.
+    this.SendMessage(hwnd, WM_DESTROY, 0, 0);
+
     // Recursively destroy children
     const children = this.windows.filter((w) => w.parentHwnd === hwnd);
     for (const child of children) {
       this.DestroyWindow(child.hwnd);
     }
 
-    // Send WM_DESTROY
-    this.SendMessage(hwnd, WM_DESTROY, 0, 0);
+    this.SendMessage(hwnd, 0x0082 /* WM_NCDESTROY */, 0, 0);
 
     // Clean up any timers registered for this window
     for (const [key, item] of this.timers.entries()) {
@@ -537,6 +541,7 @@ export class Win32Kernel {
         this.DestroyWindow(hwnd);
         return 0;
       case 0x0011: // WM_QUERYENDSESSION
+      case 0x0081: // WM_NCCREATE
         return 1;
       case WM_SETTEXT: {
         const win = this.getWindow(hwnd);
@@ -583,6 +588,15 @@ export class Win32Kernel {
     const clientW = isChild ? width : Math.max(0, width - 16);
     const clientH = isChild ? height : Math.max(0, height - (win.hMenu ? 64 : 44));
 
+    this.SendMessage(hwnd, 0x0047 /* WM_WINDOWPOSCHANGED */, 0, {
+      hwnd,
+      hwndInsertAfter: 0,
+      x,
+      y,
+      cx: width,
+      cy: height,
+      flags: 0,
+    } as any);
     this.SendMessage(hwnd, WM_MOVE, 0, (y << 16) | (x & 0xffff));
     this.SendMessage(hwnd, WM_SIZE, 0, (clientH << 16) | (clientW & 0xffff));
     return true;

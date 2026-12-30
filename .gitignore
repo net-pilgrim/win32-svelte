@@ -21,9 +21,11 @@ test-results
 harness/petzold/build
 harness/prosise/build
 harness/wine/build
+harness/frhed/build
 public/wasm-demo/*
 !public/wasm-demo/calc.wasm
 !public/wasm-demo/clock.wasm
+!public/wasm-demo/frhed.wasm
 !public/wasm-demo/notepad.wasm
 !public/wasm-demo/winemine.wasm
 public/wasm/Prosise*.wasm

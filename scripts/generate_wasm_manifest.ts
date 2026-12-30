@@ -13,6 +13,7 @@ const WINE_SRC_DIR = path.join(ROOT_DIR, "harness", "wine", "src");
 const BUILD_DIRS = [
   path.join(ROOT_DIR, "harness", "petzold", "build"),
   path.join(ROOT_DIR, "harness", "wine", "build"),
+  path.join(ROOT_DIR, "harness", "frhed", "build"),
 ];
 
 fs.mkdirSync(PUBLIC_DIR, { recursive: true });

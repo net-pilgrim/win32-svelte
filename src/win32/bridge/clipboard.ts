@@ -6,6 +6,9 @@ export const systemClipboardData = new Map<number, Uint8Array>();
 export let systemClipboardOwner = 0;
 export let systemClipboardOpenHwnd = 0;
 export const systemClipboardViewers: ClipboardViewerEntry[] = [];
+const registeredClipboardFormats = new Map<string, number>();
+const registeredClipboardNames = new Map<number, string>();
+let nextClipboardFormat = 0xc000;
 
 export function clipboardApis(ctx: BridgeContext) {
   return {
@@ -19,6 +22,55 @@ export function clipboardApis(ctx: BridgeContext) {
       }
       ctx.globalAllocMap.set(ptr, { size: dwBytes, flags: uFlags, locked: 0 });
       return ptr;
+    },
+
+    GlobalReAlloc: (hMem: number, dwBytes: number, uFlags: number) => {
+      const old = ctx.globalAllocMap.get(hMem);
+      const newPtr = ctx.allocateMemory(dwBytes);
+      if (!newPtr) return 0;
+      if (ctx.memory) {
+        if (uFlags & 0x0040) {
+          new Uint8Array(ctx.memory.buffer, newPtr, dwBytes).fill(0);
+        }
+        if (old && hMem) {
+          const copyLen = Math.min(old.size, dwBytes);
+          new Uint8Array(ctx.memory.buffer, newPtr, copyLen).set(
+            new Uint8Array(ctx.memory.buffer, hMem, copyLen)
+          );
+        }
+      }
+      ctx.globalAllocMap.delete(hMem);
+      ctx.globalAllocMap.set(newPtr, { size: dwBytes, flags: uFlags, locked: 0 });
+      return newPtr;
+    },
+
+    RegisterClipboardFormatW: (lpszFormat: number) => {
+      if (!lpszFormat || !ctx.memory) return 0;
+      const name = ctx.readWideString(lpszFormat);
+      if (!name) return 0;
+      const key = name.toLowerCase();
+      const existing = registeredClipboardFormats.get(key);
+      if (existing !== undefined) return existing;
+      const id = nextClipboardFormat++;
+      registeredClipboardFormats.set(key, id);
+      registeredClipboardNames.set(id, name);
+      return id;
+    },
+
+    CountClipboardFormats: () => systemClipboardData.size,
+
+    EnumClipboardFormats: (format: number) => {
+      const keys = Array.from(systemClipboardData.keys());
+      if (keys.length === 0) return 0;
+      if (format === 0) return keys[0];
+      const idx = keys.indexOf(format);
+      return idx >= 0 && idx + 1 < keys.length ? keys[idx + 1] : 0;
+    },
+
+    GetClipboardFormatNameW: (format: number, lpszFormatName: number, cchMaxCount: number) => {
+      const name = registeredClipboardNames.get(format);
+      if (!name || !lpszFormatName || cchMaxCount <= 0 || !ctx.memory) return 0;
+      return ctx.writeWideString(lpszFormatName, name, cchMaxCount);
     },
 
     GlobalLock: (hMem: number) => {

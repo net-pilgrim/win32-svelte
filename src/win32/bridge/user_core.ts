@@ -95,6 +95,8 @@ export function userCoreApis(
     return handle;
   };
 
+  let windowPosBuf = 0;
+
   const registerWasmClass = (ptr: number, wide: boolean, ex: boolean): number => {
     if (!ctx.memory || !ctx.table) return 0;
     const view = new DataView(ctx.memory.buffer);
@@ -136,7 +138,19 @@ export function userCoreApis(
         finalWParam = ctx.dropMap.allocate(wParam);
       }
       let finalLParam = lParam;
-      if (ex && uMsg === 0x004e && typeof lParam === "object" && lParam !== null && ctx.memory) {
+      if (uMsg === 0x0047 /* WM_WINDOWPOSCHANGED */ && typeof lParam === "object" && lParam !== null && ctx.memory) {
+        const wp = lParam as any;
+        if (!windowPosBuf) windowPosBuf = ctx.allocateMemory(28);
+        const dv = new DataView(ctx.memory.buffer);
+        dv.setUint32(windowPosBuf + 0, Number(wp.hwnd ?? hwnd), true);
+        dv.setUint32(windowPosBuf + 4, Number(wp.hwndInsertAfter ?? 0), true);
+        dv.setInt32(windowPosBuf + 8, Number(wp.x ?? 0), true);
+        dv.setInt32(windowPosBuf + 12, Number(wp.y ?? 0), true);
+        dv.setInt32(windowPosBuf + 16, Number(wp.cx ?? 0), true);
+        dv.setInt32(windowPosBuf + 20, Number(wp.cy ?? 0), true);
+        dv.setUint32(windowPosBuf + 24, Number(wp.flags ?? 0), true);
+        finalLParam = windowPosBuf;
+      } else if (ex && uMsg === 0x004e && typeof lParam === "object" && lParam !== null && ctx.memory) {
         const nm = lParam as any;
         const nmPtr = ctx.allocateMemory(12);
         const dv = new DataView(ctx.memory.buffer);

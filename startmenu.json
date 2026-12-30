@@ -250,6 +250,13 @@
         "params": { "path": "/wasm-demo/calc.wasm", "x": 180, "y": 120 }
       },
       {
+        "id": "frhed_wasm",
+        "label": "Frhed Hex Editor (WASM)",
+        "icon": "🔢",
+        "action": "wasm",
+        "params": { "path": "/wasm-demo/frhed.wasm", "x": 110, "y": 55 }
+      },
+      {
         "id": "paint",
         "label": "GDI Paint",
         "icon": "🎨",

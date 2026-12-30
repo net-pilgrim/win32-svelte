@@ -78,8 +78,21 @@ export function UnregisterWindowCanvas(hwnd: HWND) {
   isPainting.delete(hwnd);
 }
 
+function syncFallbackCanvas(hwnd: HWND, canvas: HTMLCanvasElement) {
+  const win = kernel.getWindow(hwnd);
+  if (!win || win.width <= 0 || win.height <= 0) return;
+  if (canvas.width !== win.width || canvas.height !== win.height) {
+    canvas.width = win.width;
+    canvas.height = win.height;
+  }
+}
+
 export function GetWindowCanvas(hwnd: HWND): HTMLCanvasElement | undefined {
-  return canvasRegistry.get(hwnd) || fallbackCanvases.get(hwnd);
+  const registered = canvasRegistry.get(hwnd);
+  if (registered) return registered;
+  const fallback = fallbackCanvases.get(hwnd);
+  if (fallback) syncFallbackCanvas(hwnd, fallback);
+  return fallback;
 }
 
 function createMockCanvasContext(): CanvasRenderingContext2D {
@@ -136,6 +149,8 @@ export function BeginPaint(hwnd: HWND, ps?: Partial<PAINTSTRUCT>): HDC {
         canvas = { width: defaultW, height: defaultH, getContext: () => createMockCanvasContext() } as any;
       }
       fallbackCanvases.set(hwnd, canvas as HTMLCanvasElement);
+    } else {
+      syncFallbackCanvas(hwnd, canvas);
     }
   }
   const targetCanvas = canvas as HTMLCanvasElement;
@@ -173,6 +188,8 @@ export function GetDC(hwnd: HWND): HDC {
         canvas = { width: defaultW, height: defaultH, getContext: () => createMockCanvasContext() } as any;
       }
       fallbackCanvases.set(hwnd, canvas as HTMLCanvasElement);
+    } else {
+      syncFallbackCanvas(hwnd, canvas);
     }
   }
   const targetCanvas = canvas as HTMLCanvasElement;

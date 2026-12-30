@@ -364,24 +364,76 @@ export function commonDialogsApis(ctx: BridgeContext) {
     },
 
     WideCharToMultiByte: (
-      _CodePage: number,
+      codePage: number,
       _dwFlags: number,
-      _lpWideCharStr: number,
-      _cchWideChar: number,
-      _lpMultiByteStr: number,
-      _cbMultiByte: number,
+      lpWideCharStr: number,
+      cchWideChar: number,
+      lpMultiByteStr: number,
+      cbMultiByte: number,
       _lpDefaultChar: number,
       _lpUsedDefaultChar: number
-    ) => 0,
+    ) => {
+      if (!ctx.memory || !lpWideCharStr) return 0;
+      const dv = new DataView(ctx.memory.buffer);
+      let str = "";
+      let includeNull = false;
+      if (cchWideChar === -1) {
+        includeNull = true;
+        let off = lpWideCharStr;
+        while (off + 1 < ctx.memory.buffer.byteLength) {
+          const ch = dv.getUint16(off, true);
+          if (ch === 0) break;
+          str += String.fromCharCode(ch);
+          off += 2;
+        }
+      } else {
+        for (let i = 0; i < cchWideChar && lpWideCharStr + i * 2 + 1 < ctx.memory.buffer.byteLength; i++) {
+          str += String.fromCharCode(dv.getUint16(lpWideCharStr + i * 2, true));
+        }
+      }
+      const bytes = codePage === 65001
+        ? new TextEncoder().encode(includeNull ? str + "\0" : str)
+        : Uint8Array.from(includeNull ? str + "\0" : str, (c) => c.charCodeAt(0) & 0xff);
+      if (!lpMultiByteStr || cbMultiByte === 0) return bytes.length;
+      const n = Math.min(bytes.length, cbMultiByte);
+      new Uint8Array(ctx.memory.buffer, lpMultiByteStr, n).set(bytes.subarray(0, n));
+      return n;
+    },
 
     MultiByteToWideChar: (
-      _CodePage: number,
+      codePage: number,
       _dwFlags: number,
-      _lpMultiByteStr: number,
-      _cbMultiByte: number,
-      _lpWideCharStr: number,
-      _cchWideChar: number
-    ) => 0,
+      lpMultiByteStr: number,
+      cbMultiByte: number,
+      lpWideCharStr: number,
+      cchWideChar: number
+    ) => {
+      if (!ctx.memory || !lpMultiByteStr) return 0;
+      const u8 = new Uint8Array(ctx.memory.buffer);
+      let len = cbMultiByte;
+      let includeNull = false;
+      if (cbMultiByte === -1) {
+        includeNull = true;
+        len = 0;
+        while (lpMultiByteStr + len < u8.length && u8[lpMultiByteStr + len] !== 0) len++;
+      }
+      const slice = u8.subarray(lpMultiByteStr, lpMultiByteStr + Math.max(0, len));
+      const str = codePage === 65001
+        ? new TextDecoder("utf-8").decode(slice)
+        : Array.from(slice, (b) => String.fromCharCode(b)).join("");
+      const totalChars = str.length + (includeNull ? 1 : 0);
+      if (!lpWideCharStr || cchWideChar === 0) return totalChars;
+      const dv = new DataView(ctx.memory.buffer);
+      const count = Math.min(str.length, cchWideChar);
+      for (let i = 0; i < count; i++) {
+        dv.setUint16(lpWideCharStr + i * 2, str.charCodeAt(i), true);
+      }
+      if (includeNull && count < cchWideChar) {
+        dv.setUint16(lpWideCharStr + count * 2, 0, true);
+        return count + 1;
+      }
+      return count;
+    },
 
     ChooseColorA: (lpcc: number) => {
       if (ctx.memory && lpcc) {
@@ -694,16 +746,37 @@ export function commonDialogsApis(ctx: BridgeContext) {
       hdcHandle: number,
       x: number,
       y: number,
-      _options: number,
-      _lprect: number,
+      options: number,
+      lprect: number,
       lpString: number,
       c: number,
       _lpDx: number
     ) => {
       const hdc = ctx.hdcMap.get(hdcHandle);
-      if (hdc?.ctx && lpString && ctx.memory) {
-        const str = ctx.readWideString(lpString);
-        hdc.ctx.fillText(c > 0 ? str.slice(0, c) : str, x, y);
+      if (!hdc?.ctx) return 1;
+      if ((options & 0x0002 /* ETO_OPAQUE */) !== 0 && lprect && ctx.memory) {
+        const dv = new DataView(ctx.memory.buffer);
+        const left = dv.getInt32(lprect + 0, true);
+        const top = dv.getInt32(lprect + 4, true);
+        const right = dv.getInt32(lprect + 8, true);
+        const bottom = dv.getInt32(lprect + 12, true);
+        hdc.ctx.fillStyle = hdc.bkColor || "#ffffff";
+        hdc.ctx.fillRect(left, top, right - left, bottom - top);
+      }
+      if (lpString && ctx.memory) {
+        const raw = ctx.readWideString(lpString);
+        const text = c >= 0 ? raw.slice(0, c) : raw;
+        if (text.length > 0) {
+          const fontObj = (hdc as any).selectedFont;
+          const fontSize = fontObj && Math.abs(fontObj.height) ? Math.abs(fontObj.height) : 14;
+          const fontWeight = fontObj?.weight >= 700 ? "bold " : "";
+          const fontStyle = fontObj?.italic ? "italic " : "";
+          const face = fontObj?.faceName || "monospace";
+          hdc.ctx.font = `${fontStyle}${fontWeight}${fontSize}px ${face}, monospace`;
+          hdc.ctx.fillStyle = hdc.textColor || "#000000";
+          hdc.ctx.textBaseline = "top";
+          hdc.ctx.fillText(text, x, y);
+        }
       }
       return 1;
     },

@@ -42,9 +42,11 @@ typedef long ssize_t;
 #endif
 #ifndef _TIME32_T_DEFINED
 #define _TIME32_T_DEFINED
+typedef int32_t __time32_t;
 #endif
 #ifndef _TIME64_T_DEFINED
 #define _TIME64_T_DEFINED
+typedef int64_t __time64_t;
 #endif
 #ifndef _TIMEVAL_DEFINED
 #define _TIMEVAL_DEFINED

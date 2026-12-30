@@ -474,9 +474,14 @@ export function menusResourcesApis(ctx: BridgeContext) {
     FindResourceA: (_hModule: number, _lpName: number, _lpType: number) => ++ctx.nextGdiHandle,
     FindResource: (...args: any[]) => mod.FindResourceA(...args),
 
-    LoadResource: (_hModule: number, _hResInfo: number) => ++ctx.nextGdiHandle,
+    LoadResource: (_hModule: number, hResInfo: number) => {
+      if (ctx.gdiMap.get(hResInfo)?.type === "res_block") return hResInfo;
+      return ++ctx.nextGdiHandle;
+    },
 
-    LockResource: (_hResData: number) => {
+    LockResource: (hResData: number) => {
+      const resObj = ctx.gdiMap.get(hResData);
+      if (resObj?.type === "res_block") return resObj.ptr;
       if (!ctx.poePoemPtr) {
         const poem =
           "It was many and many a year ago,\n" +
@@ -539,7 +544,11 @@ export function menusResourcesApis(ctx: BridgeContext) {
       return ctx.poePoemPtr;
     },
 
-    SizeofResource: (_hModule: number, _hResInfo: number) => 1024,
+    SizeofResource: (_hModule: number, hResInfo: number) => {
+      const resObj = ctx.gdiMap.get(hResInfo);
+      if (resObj?.type === "res_block") return resObj.size;
+      return 1024;
+    },
     FreeResource: (_hResData: number) => 1,
 
     LoadStringA: (
