@@ -1082,7 +1082,8 @@ export function gdiApis(ctx: BridgeContext) {
         case 13: // SYSTEM_FONT
         case 14: // DEVICE_DEFAULT_FONT
         case 16: // SYSTEM_FIXED_FONT
-          obj = { type: "font" as const, faceName: "MS Sans Serif", height: 16, weight: 400, italic: false };
+        case 17: // DEFAULT_GUI_FONT
+          obj = { type: "font" as const, faceName: "MS Sans Serif", height: i === 17 ? 13 : 16, weight: 400, italic: false };
           break;
         default:
           obj = CreateSolidBrush("#ffffff");

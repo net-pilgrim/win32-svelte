@@ -8,6 +8,7 @@ import notepadResources from "../resources/notepad_rc";
 import winecalcResources from "../resources/winecalc_rc";
 import northwindResources from "../resources/northwind_rc";
 import frhedResources from "../resources/frhed_rc";
+import winefileResources from "../resources/winefile_rc";
 
 let wasmInstanceCount = 0;
 
@@ -23,6 +24,7 @@ export async function StartWasmApp(
     const lower = pathOrVfsPath.toLowerCase();
     if (lower.includes("calc")) bundle = winecalcResources;
     else if (lower.includes("notepad")) bundle = notepadResources;
+    else if (lower.includes("winefile")) bundle = winefileResources;
     else if (lower.includes("mine")) bundle = winemineResources;
     else if (lower.includes("clock")) bundle = clockResources;
     else if (lower.includes("frhed")) {

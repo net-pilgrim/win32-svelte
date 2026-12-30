@@ -250,6 +250,13 @@
         "params": { "path": "/wasm-demo/calc.wasm", "x": 180, "y": 120 }
       },
       {
+        "id": "wine_file",
+        "label": "Wine File Manager (WASM)",
+        "icon": "📂",
+        "action": "wasm",
+        "params": { "path": "/wasm-demo/winefile.wasm", "x": 125, "y": 65 }
+      },
+      {
         "id": "frhed_wasm",
         "label": "Frhed Hex Editor (WASM)",
         "icon": "🔢",

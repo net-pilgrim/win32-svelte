@@ -430,7 +430,7 @@
         <option value={i} selected={win.controlState?.selectedIndex === i}>{item}</option>
       {/each}
     </select>
-  {:else if win.className.toUpperCase() === "LISTBOX"}
+  {:else if win.className.toUpperCase() === "LISTBOX" && (win.style & 0x0030) === 0}
     <select
       size={win.customProps?.size ?? 6}
       class="win32-control win32-listbox {win.customProps?.className ?? ''}"

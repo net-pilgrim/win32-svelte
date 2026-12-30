@@ -438,8 +438,9 @@ export function shlwapiOleApis(ctx: BridgeContext): Record<string, any> {
     GetObjectW: (hgdiobj: number, cbBuffer: number, lpvObject: number) => {
       if (!ctx.memory) return 0;
       const obj = ctx.gdiMap.get(hgdiobj);
-      if (!obj) return 0;
-      if (obj.type === "bitmap") {
+      const isStockFont = !obj && hgdiobj >= 10 && hgdiobj <= 17;
+      if (!obj && !isStockFont) return 0;
+      if (obj?.type === "bitmap") {
         if (!lpvObject) return 24;
         if (cbBuffer >= 24) {
           const dv = new DataView(ctx.memory.buffer);
@@ -455,15 +456,15 @@ export function shlwapiOleApis(ctx: BridgeContext): Record<string, any> {
           return 24;
         }
       }
-      if (obj.type === "font") {
+      if (obj?.type === "font" || isStockFont) {
         if (!lpvObject) return 92; // sizeof(LOGFONTW)
         if (cbBuffer >= 92) {
           const dv = new DataView(ctx.memory.buffer);
           new Uint8Array(ctx.memory.buffer, lpvObject, 92).fill(0);
-          dv.setInt32(lpvObject + 0, -(obj.height || 14), true);
-          dv.setInt32(lpvObject + 16, obj.weight || 400, true);
-          dv.setUint8(lpvObject + 20, obj.italic ? 1 : 0);
-          ctx.writeWideString(lpvObject + 28, obj.faceName || "Fixedsys", 32);
+          dv.setInt32(lpvObject + 0, -(Math.abs(obj?.height) || 12), true);
+          dv.setInt32(lpvObject + 16, obj?.weight || 400, true);
+          dv.setUint8(lpvObject + 20, obj?.italic ? 1 : 0);
+          ctx.writeWideString(lpvObject + 28, obj?.faceName || "MS Sans Serif", 32);
           return 92;
         }
       }
@@ -474,8 +475,6 @@ export function shlwapiOleApis(ctx: BridgeContext): Record<string, any> {
     GetEnhMetaFileBits: (_hemf: number, _nSize: number, _lpData: number) => 0,
     GetEnhMetaFileDescriptionW: (_hemf: number, _cch: number, _lpDesc: number) => 0,
     GetMetaFileBitsEx: (_hmf: number, _cbBuffer: number, _lpData: number) => 0,
-
-    FindNextFileW: (_hFindFile: number, _lpFindFileData: number) => 0,
 
     CopyFileW: (lpExisting: number, lpNew: number, bFailIfExists: number) => {
       if (!lpExisting || !lpNew || !ctx.memory) return 0;
@@ -601,6 +600,7 @@ export function shlwapiOleApis(ctx: BridgeContext): Record<string, any> {
     SHBrowseForFolderW: (_lpbi: number) => 0,
     SHGetDesktopFolder: (_ppshf: number) => 0x80004001,
     SHGetMalloc: (_ppMalloc: number) => 0x80004001,
+    CoGetMalloc: (_dwMemContext: number, _ppMalloc: number) => 0x80004001,
     SHGetPathFromIDListW: (_pidl: number, _pszPath: number) => 0,
     DeviceIoControl: (
       _hDevice: number,
@@ -612,6 +612,372 @@ export function shlwapiOleApis(ctx: BridgeContext): Record<string, any> {
       _lpBytesReturned: number,
       _lpOverlapped: number
     ) => 0,
+
+    // --- DeferWindowPos batching (real MoveWindow) ---
+    BeginDeferWindowPos: (_nNumWindows: number) => {
+      const h = ++ctx.nextGdiHandle;
+      ctx.gdiMap.set(h, { type: "hdwp", ops: [] as Array<any> });
+      return h;
+    },
+    DeferWindowPos: (
+      hWinPosInfo: number,
+      hWnd: number,
+      _hWndInsertAfter: number,
+      x: number,
+      y: number,
+      cx: number,
+      cy: number,
+      uFlags: number
+    ) => {
+      const rec = ctx.gdiMap.get(hWinPosInfo);
+      if (rec?.type === "hdwp") {
+        rec.ops.push({ hWnd, x, y, cx, cy, uFlags });
+      }
+      return hWinPosInfo;
+    },
+    EndDeferWindowPos: (hWinPosInfo: number) => {
+      const rec = ctx.gdiMap.get(hWinPosInfo);
+      if (rec?.type === "hdwp") {
+        for (const op of rec.ops) {
+          const w = kernel.getWindow(op.hWnd);
+          if (!w) continue;
+          const nx = (op.uFlags & 0x0002 /* SWP_NOMOVE */) ? w.x : op.x;
+          const ny = (op.uFlags & 0x0002 /* SWP_NOMOVE */) ? w.y : op.y;
+          const nw = (op.uFlags & 0x0001 /* SWP_NOSIZE */) ? w.width : op.cx;
+          const nh = (op.uFlags & 0x0001 /* SWP_NOSIZE */) ? w.height : op.cy;
+          kernel.MoveWindow(op.hWnd, nx, ny, nw, nh, true);
+        }
+        ctx.gdiMap.delete(hWinPosInfo);
+      }
+      return 1;
+    },
+
+    // --- WH_CBT hooks (used by winefile MDI child creation) ---
+    SetWindowsHookExW: (idHook: number, lpfn: number, _hmod: number, _dwThreadId: number) => {
+      const id = ++ctx.nextGdiHandle;
+      if (idHook === 5 /* WH_CBT */ && lpfn) {
+        const listener = (hwnd: number) => {
+          ctx.invokeWasmCallback(lpfn, 3 /* HCBT_CREATEWND */, hwnd, 0);
+        };
+        kernel.cbtCreateListeners.add(listener);
+        ctx.cbtHooks.push({ id, fnIdx: lpfn });
+        ctx.gdiMap.set(id, { type: "hook", listener });
+      }
+      return id;
+    },
+    UnhookWindowsHookEx: (hhk: number) => {
+      const rec = ctx.gdiMap.get(hhk);
+      if (rec?.type === "hook" && rec.listener) {
+        kernel.cbtCreateListeners.delete(rec.listener);
+        ctx.gdiMap.delete(hhk);
+      }
+      ctx.cbtHooks = ctx.cbtHooks.filter((h) => h.id !== hhk);
+      return 1;
+    },
+    CallNextHookEx: (_hhk: number, _nCode: number, _wParam: number, _lParam: number) => 0,
+    GetCurrentThreadId: () => 1,
+
+    // --- Window state & status bar W ---
+    IsIconic: (hwnd: number) => (kernel.getWindow(hwnd)?.minimized ? 1 : 0),
+    IsZoomed: (hwnd: number) => (kernel.getWindow(hwnd)?.maximized ? 1 : 0),
+    IsWindowVisible: (hwnd: number) => (kernel.getWindow(hwnd)?.visible ? 1 : 0),
+    GetWindowInfo: (hwnd: number, pwi: number) => {
+      const w = kernel.getWindow(hwnd);
+      if (!w || !pwi || !ctx.memory) return 0;
+      const dv = new DataView(ctx.memory.buffer);
+      dv.setUint32(pwi + 0, 60, true);
+      dv.setInt32(pwi + 4, w.x, true);
+      dv.setInt32(pwi + 8, w.y, true);
+      dv.setInt32(pwi + 12, w.x + w.width, true);
+      dv.setInt32(pwi + 16, w.y + w.height, true);
+      dv.setInt32(pwi + 20, w.x, true);
+      dv.setInt32(pwi + 24, w.y, true);
+      dv.setInt32(pwi + 28, w.x + w.width, true);
+      dv.setInt32(pwi + 32, w.y + w.height, true);
+      dv.setUint32(pwi + 36, w.style >>> 0, true);
+      dv.setUint32(pwi + 40, w.exStyle >>> 0, true);
+      dv.setUint32(pwi + 44, kernel.activeHwnd === hwnd ? 1 : 0, true);
+      dv.setUint32(pwi + 48, 2, true);
+      dv.setUint32(pwi + 52, 2, true);
+      return 1;
+    },
+    ScrollWindowEx: (hWnd: number) => {
+      kernel.SendMessage(hWnd, 0x000f /* WM_PAINT */, 0, 0);
+      return 1;
+    },
+    CreateStatusWindowW: (style: number, lpszText: number, hwndParent: number, wID: number) => {
+      const text = lpszText && ctx.memory ? ctx.readWideString(lpszText) : "";
+      return kernel.CreateWindowEx(
+        0,
+        "msctls_statusbar32",
+        text,
+        style,
+        0,
+        0,
+        400,
+        20,
+        hwndParent || null,
+        wID || null
+      );
+    },
+
+    // --- Drive, directory, and VFS file metadata APIs ---
+    GetCurrentDirectoryW: (nBufferLength: number, lpBuffer: number) => {
+      const dir = ctx.currentDir || "C:\\";
+      if (!lpBuffer || nBufferLength <= 0 || !ctx.memory) return dir.length + 1;
+      return ctx.writeWideString(lpBuffer, dir, nBufferLength);
+    },
+    SetCurrentDirectoryW: (lpPathName: number) => {
+      if (!lpPathName || !ctx.memory) return 0;
+      ctx.currentDir = ctx.readWideString(lpPathName) || "C:\\";
+      return 1;
+    },
+    GetLogicalDriveStringsW: (nBufferLength: number, lpBuffer: number) => {
+      const drives = "C:\\\0";
+      if (!lpBuffer || nBufferLength <= 0 || !ctx.memory) return drives.length + 1;
+      const dv = new DataView(ctx.memory.buffer);
+      const n = Math.min(drives.length, nBufferLength - 1);
+      for (let i = 0; i < n; i++) dv.setUint16(lpBuffer + i * 2, drives.charCodeAt(i), true);
+      dv.setUint16(lpBuffer + n * 2, 0, true);
+      return n;
+    },
+    GetDriveTypeW: (_lpRootPathName: number) => 3 /* DRIVE_FIXED */,
+    GetVolumeInformationW: (
+      _lpRootPathName: number,
+      lpVolumeNameBuffer: number,
+      nVolumeNameSize: number,
+      lpVolumeSerialNumber: number,
+      lpMaximumComponentLength: number,
+      lpFileSystemFlags: number,
+      lpFileSystemNameBuffer: number,
+      nFileSystemNameSize: number
+    ) => {
+      if (!ctx.memory) return 0;
+      const dv = new DataView(ctx.memory.buffer);
+      if (lpVolumeNameBuffer && nVolumeNameSize > 0) ctx.writeWideString(lpVolumeNameBuffer, "WIN32-VFS", nVolumeNameSize);
+      if (lpVolumeSerialNumber) dv.setUint32(lpVolumeSerialNumber, 0x19980625, true);
+      if (lpMaximumComponentLength) dv.setUint32(lpMaximumComponentLength, 255, true);
+      if (lpFileSystemFlags) dv.setUint32(lpFileSystemFlags, 0, true);
+      if (lpFileSystemNameBuffer && nFileSystemNameSize > 0) ctx.writeWideString(lpFileSystemNameBuffer, "FAT32", nFileSystemNameSize);
+      return 1;
+    },
+    GetDiskFreeSpaceExW: (
+      _lpDirectoryName: number,
+      lpFreeBytesAvailable: number,
+      lpTotalNumberOfBytes: number,
+      lpTotalNumberOfFreeBytes: number
+    ) => {
+      if (!ctx.memory) return 0;
+      const dv = new DataView(ctx.memory.buffer);
+      const total = 512n * 1024n * 1024n;
+      const free = 480n * 1024n * 1024n;
+      if (lpFreeBytesAvailable) dv.setBigUint64(lpFreeBytesAvailable, free, true);
+      if (lpTotalNumberOfBytes) dv.setBigUint64(lpTotalNumberOfBytes, total, true);
+      if (lpTotalNumberOfFreeBytes) dv.setBigUint64(lpTotalNumberOfFreeBytes, free, true);
+      return 1;
+    },
+    GetFileAttributesW: (lpFileName: number) => {
+      if (!lpFileName || !ctx.memory) return -1;
+      const p = ctx.readWideString(lpFileName).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+      if (!p || p === "c:" || ctx.vfsDirCache.has(p + "\\")) return 0x10 /* FILE_ATTRIBUTE_DIRECTORY */;
+      const slash = p.lastIndexOf("\\");
+      const dir = slash >= 0 ? p.slice(0, slash + 1) : "c:\\";
+      const name = slash >= 0 ? p.slice(slash + 1) : p;
+      const found = ctx.vfsDirCache.get(dir)?.find((e) => e.name.toLowerCase() === name);
+      if (found) return found.isDirectory ? 0x10 : 0x80;
+      for (const k of ctx.fileDataCache.keys()) {
+        if (k.replace(/\//g, "\\").toLowerCase() === p) return 0x80;
+      }
+      return -1;
+    },
+    GetFileAttributesExW: (lpFileName: number, _fInfoLevelId: number, lpFileInformation: number) => {
+      if (!lpFileName || !lpFileInformation || !ctx.memory) return 0;
+      const attrs = mod.GetFileAttributesW(lpFileName);
+      if (attrs === -1) return 0;
+      const dv = new DataView(ctx.memory.buffer);
+      dv.setUint32(lpFileInformation + 0, attrs, true);
+      dv.setUint32(lpFileInformation + 28, 0, true);
+      dv.setUint32(lpFileInformation + 32, 0, true);
+      return 1;
+    },
+    GetFileInformationByHandle: (hFile: number, lpFileInformation: number) => {
+      if (!lpFileInformation || !ctx.memory) return 0;
+      const rec = ctx.openFileMap.get(hFile);
+      if (!rec) return 0;
+      const dv = new DataView(ctx.memory.buffer);
+      dv.setUint32(lpFileInformation + 0, 0x80, true);
+      dv.setUint32(lpFileInformation + 32, 0, true);
+      dv.setUint32(lpFileInformation + 36, rec.length >>> 0, true);
+      dv.setUint32(lpFileInformation + 40, 1, true);
+      dv.setUint32(lpFileInformation + 44, 0, true);
+      dv.setUint32(lpFileInformation + 48, hFile >>> 0, true);
+      return 1;
+    },
+    CompareFileTime: (lp1: number, lp2: number) => {
+      if (!ctx.memory || !lp1 || !lp2) return 0;
+      const dv = new DataView(ctx.memory.buffer);
+      const a = dv.getBigUint64(lp1, true);
+      const b = dv.getBigUint64(lp2, true);
+      return a < b ? -1 : a > b ? 1 : 0;
+    },
+    FileTimeToLocalFileTime: (lpFileTime: number, lpLocalFileTime: number) => {
+      if (!ctx.memory || !lpFileTime || !lpLocalFileTime) return 0;
+      const dv = new DataView(ctx.memory.buffer);
+      dv.setUint32(lpLocalFileTime + 0, dv.getUint32(lpFileTime + 0, true), true);
+      dv.setUint32(lpLocalFileTime + 4, dv.getUint32(lpFileTime + 4, true), true);
+      return 1;
+    },
+    SetErrorMode: (_uMode: number) => 0,
+
+    // --- Text, GDI clipping, ImageList & Icon helpers ---
+    DrawTextW: (hdcHandle: number, lpchText: number, cchText: number, lprc: number, format: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      if (!ctx.memory || !lpchText) return 0;
+      const raw = ctx.readWideString(lpchText);
+      const text = cchText >= 0 ? raw.slice(0, cchText) : raw;
+      const fontObj = (hdc as any)?.selectedFont;
+      const fontSize = fontObj && Math.abs(fontObj.height) ? Math.abs(fontObj.height) : 13;
+      const charW = Math.round(fontSize * 0.55) || 7;
+      if (lprc && (format & 0x0400 /* DT_CALCRECT */)) {
+        const dv = new DataView(ctx.memory.buffer);
+        const left = dv.getInt32(lprc + 0, true);
+        const top = dv.getInt32(lprc + 4, true);
+        dv.setInt32(lprc + 8, left + text.length * charW, true);
+        dv.setInt32(lprc + 12, top + fontSize, true);
+        return fontSize;
+      }
+      if (hdc?.ctx && lprc && text.length > 0) {
+        const dv = new DataView(ctx.memory.buffer);
+        const left = dv.getInt32(lprc + 0, true);
+        const top = dv.getInt32(lprc + 4, true);
+        const right = dv.getInt32(lprc + 8, true);
+        const bottom = dv.getInt32(lprc + 12, true);
+        hdc.ctx.font = `${fontSize}px ${fontObj?.faceName || "MS Sans Serif"}, sans-serif`;
+        hdc.ctx.fillStyle = hdc.textColor || "#000000";
+        hdc.ctx.textBaseline = "top";
+        let x = left;
+        if (format & 0x0002 /* DT_RIGHT */) {
+          x = Math.max(left, right - text.length * charW);
+        } else if (format & 0x0001 /* DT_CENTER */) {
+          x = left + Math.max(0, Math.floor((right - left - text.length * charW) / 2));
+        }
+        const y = (format & 0x0004 /* DT_VCENTER */) ? top + Math.max(0, Math.floor((bottom - top - fontSize) / 2)) : top;
+        hdc.ctx.fillText(text, x, y);
+      }
+      return fontSize;
+    },
+    CharUpperW: (lpsz: number) => {
+      if (lpsz <= 0xffff) return String.fromCharCode(lpsz).toUpperCase().charCodeAt(0);
+      if (ctx.memory) {
+        const s = ctx.readWideString(lpsz).toUpperCase();
+        ctx.writeWideString(lpsz, s, s.length + 1);
+      }
+      return lpsz;
+    },
+    lstrcmpiW: (lp1: number, lp2: number) => {
+      const a = lp1 && ctx.memory ? ctx.readWideString(lp1).toLowerCase() : "";
+      const b = lp2 && ctx.memory ? ctx.readWideString(lp2).toLowerCase() : "";
+      return a < b ? -1 : a > b ? 1 : 0;
+    },
+    GetNumberFormatW: (
+      _Locale: number,
+      _dwFlags: number,
+      lpValue: number,
+      _lpFormat: number,
+      lpNumberStr: number,
+      cchNumber: number
+    ) => {
+      const raw = lpValue && ctx.memory ? ctx.readWideString(lpValue) : "0";
+      const num = Number(raw);
+      const formatted = Number.isFinite(num) ? Math.trunc(num).toLocaleString("en-US") : raw;
+      if (!lpNumberStr || cchNumber <= 0 || !ctx.memory) return formatted.length + 1;
+      return ctx.writeWideString(lpNumberStr, formatted, cchNumber) + 1;
+    },
+    StrFormatByteSizeW: (dw: bigint | number, pszBuf: number, cchBuf: number) => {
+      const bytes = Math.max(0, Number(dw));
+      const str =
+        bytes >= 1048576
+          ? `${(bytes / 1048576).toFixed(1)} MB`
+          : bytes >= 1024
+          ? `${(bytes / 1024).toFixed(1)} KB`
+          : `${bytes} bytes`;
+      if (pszBuf && cchBuf > 0 && ctx.memory) ctx.writeWideString(pszBuf, str, cchBuf);
+      return pszBuf;
+    },
+    SetRectEmpty: (lprc: number) => {
+      if (!ctx.memory || !lprc) return 0;
+      const dv = new DataView(ctx.memory.buffer);
+      dv.setInt32(lprc + 0, 0, true);
+      dv.setInt32(lprc + 4, 0, true);
+      dv.setInt32(lprc + 8, 0, true);
+      dv.setInt32(lprc + 12, 0, true);
+      return 1;
+    },
+    CreateRectRgnIndirect: (lprc: number) => {
+      const h = ++ctx.nextGdiHandle;
+      if (ctx.memory && lprc) {
+        const dv = new DataView(ctx.memory.buffer);
+        ctx.gdiMap.set(h, {
+          type: "region",
+          left: dv.getInt32(lprc + 0, true),
+          top: dv.getInt32(lprc + 4, true),
+          right: dv.getInt32(lprc + 8, true),
+          bottom: dv.getInt32(lprc + 12, true),
+        });
+      }
+      return h;
+    },
+    GetClipRgn: (_hdc: number, _hrgn: number) => 0,
+    ExtSelectClipRgn: (_hdc: number, _hrgn: number, _mode: number) => 2 /* SIMPLEREGION */,
+    ImageList_LoadImageW: (_hi: number, _lpbmp: number, cx: number) => {
+      const h = ++ctx.nextGdiHandle;
+      ctx.gdiMap.set(h, { type: "imagelist", cx: cx || 16 });
+      return h;
+    },
+    ImageList_DrawEx: (
+      _himl: number,
+      i: number,
+      hdcHandle: number,
+      x: number,
+      y: number,
+      dx: number,
+      dy: number
+    ) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      if (hdc?.ctx) {
+        // Draw compact folder/file icon glyph onto owner-draw canvas
+        const w = dx || 14;
+        const h = dy || 12;
+        hdc.ctx.fillStyle = i >= 3 ? "#f5cc45" : "#d8e4f0";
+        hdc.ctx.fillRect(x + 1, y + 2, w - 2, h - 3);
+        hdc.ctx.strokeStyle = "#5a5a5a";
+        hdc.ctx.strokeRect(x + 1, y + 2, w - 2, h - 3);
+      }
+      return 1;
+    },
+    ImageList_Destroy: (himl: number) => {
+      ctx.gdiMap.delete(himl);
+      return 1;
+    },
+    ExtractIconExW: () => 0,
+    DrawIconEx: () => 1,
+    DestroyIcon: () => 1,
+
+    // --- Version / Shell PIDL / CommDlg / WNet stubs ---
+    // shortcut: browser WASM has no PE version resources, Windows PIDL shell namespace, or SMB shares
+    CommDlgExtendedError: () => 0,
+    GetFileVersionInfoSizeW: () => 0,
+    GetFileVersionInfoW: () => 0,
+    VerQueryValueW: () => 0,
+    ILClone: () => 0,
+    ILCombine: () => 0,
+    SHBindToParent: () => 0x80004001,
+    SHGetDataFromIDListW: () => 0x80004001,
+    SHFileOperationW: () => 0,
+    ShellExecuteExW: () => 1,
+    WNetConnectionDialog: () => 0,
+    WNetDisconnectDialog: () => 0,
+    WNetGetLastErrorW: () => 0,
   };
 
   return mod;

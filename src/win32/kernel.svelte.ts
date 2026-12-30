@@ -149,6 +149,7 @@ export class Win32Kernel {
   public activeColorDialog = $state<ActiveColorDialog | null>(null);
   public theme = $state<Win32Theme>("xp-blue");
   public moduleBundles = new Map<number, ResourceBundle>();
+  public cbtCreateListeners = new Set<(hwnd: HWND) => void>();
 
   public registerModule(hInstance: number, bundle: ResourceBundle): void {
     this.moduleBundles.set(hInstance, bundle);
@@ -278,6 +279,10 @@ export class Win32Kernel {
 
     if (actualParent === null) {
       this.activeHwnd = hwnd;
+    }
+
+    for (const listener of [...this.cbtCreateListeners]) {
+      listener(hwnd);
     }
 
     // WM_CREATE message (synchronous)

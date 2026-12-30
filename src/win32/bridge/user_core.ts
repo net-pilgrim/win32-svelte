@@ -13,7 +13,7 @@ import {
   KillTimer,
   GetSystemMetrics,
 } from "../kernel.svelte";
-import { GetWindowCanvas, InvalidateRect } from "../gdi";
+import { GetDC, GetWindowCanvas, InvalidateRect } from "../gdi";
 import { MessageBeep, audio } from "../audio";
 import { WM_DESTROY } from "../constants";
 import { StartNotepad } from "../../samples/notepad";
@@ -44,7 +44,10 @@ export function userCoreApis(
   let currentCursor = 32512;
   let cursorShowCount = 0;
 
-  const findHandles = new Map<number, { entries: Array<{ name: string; size: number }>; index: number }>();
+  const findHandles = new Map<
+    number,
+    { entries: Array<{ name: string; size: number; isDirectory?: boolean; modified?: number }>; index: number }
+  >();
   let nextFindHandle = 1;
 
   const wildcardToRegex = (pattern: string): RegExp => {
@@ -52,16 +55,33 @@ export function userCoreApis(
     return new RegExp(`^${escaped}$`, "i");
   };
 
-  const writeFindData = (lpFindFileData: number, entry: { name: string; size: number }, wide: boolean) => {
+  const writeFindData = (
+    lpFindFileData: number,
+    entry: { name: string; size: number; isDirectory?: boolean; modified?: number },
+    wide: boolean
+  ) => {
     if (!ctx.memory || !lpFindFileData) return;
     const view = new DataView(ctx.memory.buffer);
-    view.setUint32(lpFindFileData + 0, 0x80 /* FILE_ATTRIBUTE_NORMAL */, true);
+    const attrs = entry.isDirectory ? 0x10 /* FILE_ATTRIBUTE_DIRECTORY */ : 0x80 /* FILE_ATTRIBUTE_NORMAL */;
+    view.setUint32(lpFindFileData + 0, attrs, true);
+    // Convert ms timestamp to Windows FILETIME (100ns ticks since 1601-01-01)
+    const ft = BigInt(Math.max(0, Math.floor(entry.modified ?? Date.now()))) * 10000n + 116444736000000000n;
+    const lo = Number(ft & 0xffffffffn);
+    const hi = Number((ft >> 32n) & 0xffffffffn);
+    view.setUint32(lpFindFileData + 4, lo, true);
+    view.setUint32(lpFindFileData + 8, hi, true);
+    view.setUint32(lpFindFileData + 12, lo, true);
+    view.setUint32(lpFindFileData + 16, hi, true);
+    view.setUint32(lpFindFileData + 20, lo, true);
+    view.setUint32(lpFindFileData + 24, hi, true);
     view.setUint32(lpFindFileData + 28, 0, true); // nFileSizeHigh
-    view.setUint32(lpFindFileData + 32, entry.size >>> 0, true); // nFileSizeLow
+    view.setUint32(lpFindFileData + 32, entry.isDirectory ? 0 : (entry.size >>> 0), true); // nFileSizeLow
     if (wide) {
       ctx.writeWideString(lpFindFileData + 44, entry.name, 260);
+      ctx.writeWideString(lpFindFileData + 564, "", 14);
     } else {
       ctx.writeCString(lpFindFileData + 44, entry.name, 260);
+      ctx.writeCString(lpFindFileData + 304, "", 14);
     }
   };
 
@@ -70,21 +90,37 @@ export function userCoreApis(
       ctx.lastError = 2;
       return -1;
     }
-    const normPattern = patternRaw.replace(/\//g, "\\");
+    const normPattern = patternRaw.replace(/\//g, "\\").replace(/\\\\+/g, "\\");
     const lastSlash = normPattern.lastIndexOf("\\");
     const dirPrefix = lastSlash >= 0 ? normPattern.slice(0, lastSlash + 1).toLowerCase() : "";
     const fileMask = lastSlash >= 0 ? normPattern.slice(lastSlash + 1) : normPattern;
     const rx = wildcardToRegex(fileMask || "*");
-    const matches: Array<{ name: string; size: number }> = [];
+    const matches: Array<{ name: string; size: number; isDirectory?: boolean; modified?: number }> = [];
+    const seen = new Set<string>();
+
+    // First include live VFS directory entries (both subdirectories and files)
+    const vfsEntries = ctx.vfsDirCache.get(dirPrefix || "c:\\");
+    if (vfsEntries) {
+      for (const e of vfsEntries) {
+        if (rx.test(e.name)) {
+          seen.add(e.name.toLowerCase());
+          matches.push(e);
+        }
+      }
+    }
+
+    // Merge any runtime-cached files (e.g. test-seeded fileDataCache entries)
     for (const [key, bytes] of ctx.fileDataCache.entries()) {
       const normKey = key.replace(/\//g, "\\");
       const kSlash = normKey.lastIndexOf("\\");
       const kDir = kSlash >= 0 ? normKey.slice(0, kSlash + 1).toLowerCase() : "";
       const kName = kSlash >= 0 ? normKey.slice(kSlash + 1) : normKey;
-      if ((!dirPrefix || kDir === dirPrefix) && rx.test(kName)) {
-        matches.push({ name: kName, size: bytes.byteLength });
+      if ((!dirPrefix || kDir === dirPrefix) && rx.test(kName) && !seen.has(kName.toLowerCase())) {
+        seen.add(kName.toLowerCase());
+        matches.push({ name: kName, size: bytes.byteLength, isDirectory: false });
       }
     }
+
     if (matches.length === 0) {
       ctx.lastError = 2; // ERROR_FILE_NOT_FOUND
       return -1;
@@ -96,6 +132,8 @@ export function userCoreApis(
   };
 
   let windowPosBuf = 0;
+  let drawItemBuf = 0;
+  let nextClassAtom = 0xc001;
 
   const registerWasmClass = (ptr: number, wide: boolean, ex: boolean): number => {
     if (!ctx.memory || !ctx.table) return 0;
@@ -150,6 +188,34 @@ export function userCoreApis(
         dv.setInt32(windowPosBuf + 20, Number(wp.cy ?? 0), true);
         dv.setUint32(windowPosBuf + 24, Number(wp.flags ?? 0), true);
         finalLParam = windowPosBuf;
+      } else if (uMsg === 0x002b /* WM_DRAWITEM */ && typeof lParam === "object" && lParam !== null && ctx.memory) {
+        const dis = lParam as any;
+        if (!drawItemBuf) drawItemBuf = ctx.allocateMemory(48);
+        const dv = new DataView(ctx.memory.buffer);
+        const itemHwnd = Number(dis.hwndItem ?? hwnd);
+        const hdc = GetDC(itemHwnd);
+        const hdcHandle = ++ctx.nextHdcHandle;
+        ctx.hdcMap.set(hdcHandle, hdc);
+        const rc = dis.rcItem ?? { left: 0, top: 0, right: 200, bottom: 16 };
+        dv.setUint32(drawItemBuf + 0, Number(dis.CtlType ?? 2), true);
+        dv.setUint32(drawItemBuf + 4, Number(dis.CtlID ?? 0), true);
+        dv.setUint32(drawItemBuf + 8, Number(dis.itemID ?? 0), true);
+        dv.setUint32(drawItemBuf + 12, Number(dis.itemAction ?? 1), true);
+        dv.setUint32(drawItemBuf + 16, Number(dis.itemState ?? 0), true);
+        dv.setUint32(drawItemBuf + 20, itemHwnd, true);
+        dv.setUint32(drawItemBuf + 24, hdcHandle, true);
+        dv.setInt32(drawItemBuf + 28, rc.left, true);
+        dv.setInt32(drawItemBuf + 32, rc.top, true);
+        dv.setInt32(drawItemBuf + 36, rc.right, true);
+        dv.setInt32(drawItemBuf + 40, rc.bottom, true);
+        dv.setUint32(drawItemBuf + 44, Number(dis.itemData ?? 0), true);
+        finalLParam = drawItemBuf;
+        const targetFnDraw = ctx.table.get(fnIdx);
+        const drawRes = typeof targetFnDraw === "function"
+          ? ctx.invokeWasmCallback(fnIdx, hwnd, uMsg, typeof finalWParam === "number" ? finalWParam : 0, drawItemBuf)
+          : 0;
+        ctx.hdcMap.delete(hdcHandle);
+        return typeof drawRes === "number" ? drawRes : 0;
       } else if (ex && uMsg === 0x004e && typeof lParam === "object" && lParam !== null && ctx.memory) {
         const nm = lParam as any;
         const nmPtr = ctx.allocateMemory(12);
@@ -185,7 +251,9 @@ export function userCoreApis(
 
     ctx.registeredClasses.set(className.toUpperCase(), wndProc);
     kernel.RegisterClassEx({ className, lpfnWndProc: wndProc });
-    return 1;
+    const atom = nextClassAtom++;
+    ctx.classAtoms.set(atom, className);
+    return atom;
   };
 
   const createWasmWindow = (
@@ -203,8 +271,10 @@ export function userCoreApis(
     hInstance: number,
     lpParam: number
   ): number => {
-    const className = wide
-      ? lpClassName > 0xffff && ctx.memory
+    const className = lpClassName <= 0xffff
+      ? (ctx.classAtoms.get(lpClassName) ?? String(lpClassName))
+      : wide
+      ? ctx.memory
         ? ctx.readWideString(lpClassName, "CreateWindowExW:lpClassName")
         : String(lpClassName)
       : ctx.readCString(lpClassName);
@@ -293,12 +363,14 @@ export function userCoreApis(
             hMenuInit: parent?.hMenu ?? 0,
           };
         }
-        setTimeout(() => {
-          if (kernel.getWindow(hwnd)) {
-            SendMessage(hWndParent, 0x0111 /* WM_COMMAND */, 40001 /* IDM_FILE_NEWHELLO */, 0);
-            SendMessage(hWndParent, 0x0111 /* WM_COMMAND */, 40002 /* IDM_FILE_NEWRECT */, 0);
-          }
-        }, 100);
+        if (parent?.className.toUpperCase() === "MDIFRAME") {
+          setTimeout(() => {
+            if (kernel.getWindow(hwnd)) {
+              SendMessage(hWndParent, 0x0111 /* WM_COMMAND */, 40001 /* IDM_FILE_NEWHELLO */, 0);
+              SendMessage(hWndParent, 0x0111 /* WM_COMMAND */, 40002 /* IDM_FILE_NEWRECT */, 0);
+            }
+          }, 100);
+        }
       } else if (upperClass.startsWith("SHOWDIB")) {
         win.customProps = { ...(win.customProps ?? {}), hasCanvas: true };
         setTimeout(() => {
@@ -306,6 +378,8 @@ export function userCoreApis(
             SendMessage(hwnd, 0x0111 /* WM_COMMAND */, 40001 /* IDM_FILE_OPEN */, 0);
           }
         }, 100);
+      } else if (upperClass === "LISTBOX" && (dwStyle & 0x0030) !== 0) {
+        win.customProps = { ...(win.customProps ?? {}), hasCanvas: true };
       } else if (wide || !hWndParent || localWndProc) {
         win.customProps = { ...(win.customProps ?? {}), hasCanvas: true };
       }
@@ -437,12 +511,17 @@ export function userCoreApis(
     },
 
     GetMessageA: (
-      _lpMsg: number,
+      lpMsg: number,
       _hWnd: number,
       _wMsgFilterMin: number,
       _wMsgFilterMax: number
     ) => {
-      // In single-threaded browser WASM, return 0 (FALSE) so WinMain cleanly returns to event loop
+      // In single-threaded browser WASM, write WM_QUIT (wParam=0) and return 0 so WinMain exits cleanly
+      if (lpMsg && ctx.memory) {
+        const dv = new DataView(ctx.memory.buffer);
+        dv.setUint32(lpMsg + 4, 0x0012 /* WM_QUIT */, true);
+        dv.setUint32(lpMsg + 8, 0, true); // wParam
+      }
       ctx.hasExitedGetMessage = true;
       return 0;
     },
@@ -588,6 +667,7 @@ export function userCoreApis(
       return mod.DefWindowProcA(hWnd, uMsg, wParam, lParam);
     },
     DefFrameProc: (...args: any[]) => mod.DefFrameProcA(...args),
+    DefFrameProcW: (...args: any[]) => mod.DefFrameProcA(...args),
 
     DefMDIChildProcA: (
       hWnd: number,
@@ -611,6 +691,7 @@ export function userCoreApis(
       return mod.DefWindowProcA(hWnd, uMsg, wParam, lParam);
     },
     DefMDIChildProc: (...args: any[]) => mod.DefMDIChildProcA(...args),
+    DefMDIChildProcW: (...args: any[]) => mod.DefMDIChildProcA(...args),
 
     PostQuitMessage: (nExitCode: number) => {
       PostQuitMessage(nExitCode);
@@ -630,8 +711,13 @@ export function userCoreApis(
         if (Msg === 0x000C) {
           return SendMessage(hwnd, Msg, wParam, readStr(lParam) as any);
         }
-        // CB_ADDSTRING: 0x0143, CB_INSERTSTRING: 0x014A, LB_ADDSTRING: 0x0180, LB_INSERTSTRING: 0x0181, 0x0182
-        if (Msg === 0x0143 || Msg === 0x014A || Msg === 0x0180 || Msg === 0x0181 || Msg === 0x0182) {
+        // CB_ADDSTRING: 0x0143, CB_INSERTSTRING: 0x014A, LB_ADDSTRING: 0x0180, LB_INSERTSTRING: 0x0181
+        const isOwnerDrawLbNoStr =
+          targetWin &&
+          targetWin.className.toUpperCase() === "LISTBOX" &&
+          (targetWin.style & 0x0030) !== 0 &&
+          (targetWin.style & 0x0040) === 0;
+        if (Msg === 0x0143 || Msg === 0x014A || (!isOwnerDrawLbNoStr && (Msg === 0x0180 || Msg === 0x0181))) {
           return SendMessage(hwnd, Msg, wParam, readStr(lParam) as any);
         }
         if (targetWin && (targetWin.className.toUpperCase() === "STATUSBAR" || targetWin.className.toUpperCase() === "MSCTLS_STATUSBAR32")) {
@@ -854,9 +940,67 @@ export function userCoreApis(
         if (Msg === 0x000C) {
           return SendMessage(hwnd, Msg, wParam, readStr(lParam) as any);
         }
-        // CB_ADDSTRING: 0x0143, CB_INSERTSTRING: 0x014A, LB_ADDSTRING: 0x0180, LB_INSERTSTRING: 0x0181, 0x0182
-        if (Msg === 0x0143 || Msg === 0x014A || Msg === 0x0180 || Msg === 0x0181 || Msg === 0x0182) {
+        // CB_ADDSTRING: 0x0143, CB_INSERTSTRING: 0x014A, LB_ADDSTRING: 0x0180, LB_INSERTSTRING: 0x0181
+        const isOwnerDrawLbNoStr =
+          targetWin &&
+          targetWin.className.toUpperCase() === "LISTBOX" &&
+          (targetWin.style & 0x0030) !== 0 &&
+          (targetWin.style & 0x0040) === 0;
+        if (Msg === 0x0143 || Msg === 0x014A || (!isOwnerDrawLbNoStr && (Msg === 0x0180 || Msg === 0x0181))) {
           return SendMessage(hwnd, Msg, wParam, readStr(lParam) as any);
+        }
+        // HDM_LAYOUT (0x1205) for SysHeader32: HDLAYOUT { RECT *prc; WINDOWPOS *pwpos; }
+        if (Msg === 0x1205 && targetWin && targetWin.className.toUpperCase() === "SYSHEADER32") {
+          const prc = view.getUint32(lParam + 0, true);
+          const pwpos = view.getUint32(lParam + 4, true);
+          if (prc && pwpos) {
+            const left = view.getInt32(prc + 0, true);
+            const top = view.getInt32(prc + 4, true);
+            const right = view.getInt32(prc + 8, true);
+            const headerH = 20;
+            view.setUint32(pwpos + 0, hwnd, true);
+            view.setUint32(pwpos + 4, 0, true);
+            view.setInt32(pwpos + 8, left, true);
+            view.setInt32(pwpos + 12, top, true);
+            view.setInt32(pwpos + 16, Math.max(0, right - left), true);
+            view.setInt32(pwpos + 20, headerH, true);
+            view.setUint32(pwpos + 24, 0x0004 /* SWP_NOZORDER */, true);
+            view.setInt32(prc + 4, top + headerH, true);
+            return 1;
+          }
+          return 0;
+        }
+        // MDICLIENT WM_MDICREATE (wide)
+        if (Msg === 0x0220 && targetWin && targetWin.className.toUpperCase() === "MDICLIENT") {
+          const lpSzClass = view.getUint32(lParam, true);
+          const lpSzTitle = view.getUint32(lParam + 4, true);
+          let x = view.getInt32(lParam + 12, true);
+          let y = view.getInt32(lParam + 16, true);
+          let cx = view.getInt32(lParam + 20, true);
+          let cy = view.getInt32(lParam + 24, true);
+          const style = view.getUint32(lParam + 28, true);
+          const childLParam = view.getUint32(lParam + 32, true);
+          const className = lpSzClass <= 0xffff ? (ctx.classAtoms.get(lpSzClass) ?? String(lpSzClass)) : ctx.readWideString(lpSzClass);
+          const title = lpSzTitle ? ctx.readWideString(lpSzTitle) : "";
+          const localWndProc = ctx.registeredClasses.get(className.toUpperCase());
+          const CW_USEDEFAULT = -2147483648;
+          const children = kernel.windows.filter((w) => w.parentHwnd === hwnd);
+          const cascadeIdx = children.length;
+          if (x === CW_USEDEFAULT || x === 0x80000000) x = 20 + (cascadeIdx * 24) % 200;
+          if (y === CW_USEDEFAULT || y === 0x80000000) y = 20 + (cascadeIdx * 24) % 150;
+          if (cx === CW_USEDEFAULT || cx === 0x80000000 || cx <= 0) cx = targetWin.width || 480;
+          if (cy === CW_USEDEFAULT || cy === 0x80000000 || cy <= 0) cy = targetWin.height || 340;
+          const mdiStyle = 0x40000000 | 0x10000000 | 0x00c00000 | 0x00040000 | 0x00020000 | 0x00010000 | style;
+          const childHwnd = kernel.CreateWindowEx(0, className, title, mdiStyle, x, y, cx, cy, hwnd, null, null, childLParam, localWndProc);
+          const childWin = kernel.getWindow(childHwnd);
+          if (childWin) childWin.customProps = { ...(childWin.customProps ?? {}), hasCanvas: true };
+          const prevActive = targetWin.customProps?.activeChild ?? 0;
+          targetWin.customProps = { ...(targetWin.customProps ?? {}), activeChild: childHwnd };
+          if (prevActive && prevActive !== childHwnd) {
+            mod.SendMessageW(prevActive, 0x0222 /* WM_MDIACTIVATE */, prevActive, childHwnd);
+          }
+          mod.SendMessageW(childHwnd, 0x0222 /* WM_MDIACTIVATE */, prevActive, childHwnd);
+          return childHwnd;
         }
         if (targetWin && (targetWin.className.toUpperCase() === "STATUSBAR" || targetWin.className.toUpperCase() === "MSCTLS_STATUSBAR32")) {
           // SB_SETTEXT: 0x0401, 0x040B
@@ -1118,6 +1262,15 @@ export function userCoreApis(
         return 0;
       }
       writeFindData(lpFindFileData, state.entries[state.index++], false);
+      return 1;
+    },
+    FindNextFileW: (hFindFile: number, lpFindFileData: number) => {
+      const state = findHandles.get(hFindFile);
+      if (!state || state.index >= state.entries.length) {
+        ctx.lastError = 18; // ERROR_NO_MORE_FILES
+        return 0;
+      }
+      writeFindData(lpFindFileData, state.entries[state.index++], true);
       return 1;
     },
     FindClose: (hFindFile: number) => (findHandles.delete(hFindFile) ? 1 : 0),

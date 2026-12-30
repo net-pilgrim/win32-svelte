@@ -27,6 +27,7 @@ public/wasm-demo/*
 !public/wasm-demo/clock.wasm
 !public/wasm-demo/frhed.wasm
 !public/wasm-demo/notepad.wasm
+!public/wasm-demo/winefile.wasm
 !public/wasm-demo/winemine.wasm
 public/wasm/Prosise*.wasm
 

@@ -29,6 +29,10 @@ export interface BridgeContext {
   registeredClasses: Map<string, WndProc>;
   registeredClassMenuNames: Map<string, string>;
   registeredClassBgColors: Map<string, string>;
+  classAtoms: Map<number, string>;
+  cbtHooks: Array<{ id: number; fnIdx: number }>;
+  currentDir: string;
+  vfsDirCache: Map<string, Array<{ name: string; isDirectory: boolean; size: number; modified: number }>>;
   registeredWndProcIndices: number[];
   windowLongs: Map<string, number>;
   hdcRop2: Map<number, number>;

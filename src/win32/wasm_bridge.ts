@@ -1,5 +1,6 @@
 import {
   kernel,
+  vfs,
   DefWindowProc,
   DestroyWindow,
 } from "./kernel.svelte";
@@ -106,6 +107,10 @@ export class Win32WasmRuntime implements BridgeContext {
   public registeredClasses = new Map<string, WndProc>();
   public registeredClassMenuNames = new Map<string, string>();
   public registeredClassBgColors = new Map<string, string>();
+  public classAtoms = new Map<number, string>();
+  public cbtHooks: Array<{ id: number; fnIdx: number }> = [];
+  public currentDir = "C:\\";
+  public vfsDirCache = new Map<string, Array<{ name: string; isDirectory: boolean; size: number; modified: number }>>();
   public get stringLogs(): WasmStringLogEntry[] { return this.mem.stringLogs; }
   public registeredWndProcIndices: number[] = [];
   public capturedHwnd: number | null = null;
@@ -729,8 +734,35 @@ export class Win32WasmRuntime implements BridgeContext {
     }
 
     activeWasmRuntimes.add(this);
+    await this.syncVfsDirCache();
 
     return instance;
+  }
+
+  public async syncVfsDirCache(rootDir: string = "C:\\", maxDepth: number = 4): Promise<void> {
+    this.vfsDirCache.clear();
+    const walk = async (dir: string, depth: number) => {
+      if (depth > maxDepth) return;
+      try {
+        const entries = await vfs.getDirectoryEntries(dir);
+        const norm = (dir.endsWith("\\") ? dir : dir + "\\").toLowerCase();
+        this.vfsDirCache.set(
+          norm,
+          entries.map((e) => ({
+            name: e.name,
+            isDirectory: e.isDirectory,
+            size: e.size || 0,
+            modified: Number(e.modified || Date.now()),
+          }))
+        );
+        for (const e of entries) {
+          if (e.isDirectory && e.name !== "." && e.name !== "..") {
+            await walk(`${dir.endsWith("\\") ? dir : dir + "\\"}${e.name}`, depth + 1);
+          }
+        }
+      } catch {}
+    };
+    await walk(rootDir, 0);
   }
 
   public destroy(): void {
@@ -745,6 +777,9 @@ export class Win32WasmRuntime implements BridgeContext {
     this.gdiMap.clear();
     this.comObjectMap.clear();
     this.registeredClasses.clear();
+    this.classAtoms.clear();
+    this.cbtHooks = [];
+    this.vfsDirCache.clear();
     this.globalAllocMap.clear();
     this.openFileMap.clear();
     this.dropMap.clear();

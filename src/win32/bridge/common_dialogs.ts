@@ -318,7 +318,12 @@ export function commonDialogsApis(ctx: BridgeContext) {
         const top = view.getInt32(lpwndpl + 32, true);
         const right = view.getInt32(lpwndpl + 36, true);
         const bottom = view.getInt32(lpwndpl + 40, true);
-        if (right > left && bottom > top) {
+        if (showCmd === 3 /* SW_SHOWMAXIMIZED */ && win.parentHwnd) {
+          const parent = kernel.getWindow(win.parentHwnd);
+          if (parent && parent.className.toUpperCase() === "MDICLIENT" && parent.width > 0 && parent.height > 0) {
+            kernel.MoveWindow(hWnd, 0, 0, parent.width, parent.height, true);
+          }
+        } else if (right > left && bottom > top) {
           kernel.MoveWindow(hWnd, left, top, right - left, bottom - top, true);
         }
         if (showCmd !== 0) {
