@@ -194,6 +194,9 @@ export function userCoreApis(
         const dv = new DataView(ctx.memory.buffer);
         const itemHwnd = Number(dis.hwndItem ?? hwnd);
         const hdc = GetDC(itemHwnd);
+        if (dis._recordRow) {
+          (hdc as any)._ownerDrawRow = dis._recordRow;
+        }
         const hdcHandle = ++ctx.nextHdcHandle;
         ctx.hdcMap.set(hdcHandle, hdc);
         const rc = dis.rcItem ?? { left: 0, top: 0, right: 200, bottom: 16 };
@@ -379,7 +382,7 @@ export function userCoreApis(
           }
         }, 100);
       } else if (upperClass === "LISTBOX" && (dwStyle & 0x0030) !== 0) {
-        win.customProps = { ...(win.customProps ?? {}), hasCanvas: true };
+        // Owner-draw LISTBOX is rendered natively in Svelte via ownerDrawRows (no canvas needed)
       } else if (wide || !hWndParent || localWndProc) {
         win.customProps = { ...(win.customProps ?? {}), hasCanvas: true };
       }
@@ -949,26 +952,93 @@ export function userCoreApis(
         if (Msg === 0x0143 || Msg === 0x014A || (!isOwnerDrawLbNoStr && (Msg === 0x0180 || Msg === 0x0181))) {
           return SendMessage(hwnd, Msg, wParam, readStr(lParam) as any);
         }
-        // HDM_LAYOUT (0x1205) for SysHeader32: HDLAYOUT { RECT *prc; WINDOWPOS *pwpos; }
-        if (Msg === 0x1205 && targetWin && targetWin.className.toUpperCase() === "SYSHEADER32") {
-          const prc = view.getUint32(lParam + 0, true);
-          const pwpos = view.getUint32(lParam + 4, true);
-          if (prc && pwpos) {
-            const left = view.getInt32(prc + 0, true);
-            const top = view.getInt32(prc + 4, true);
-            const right = view.getInt32(prc + 8, true);
-            const headerH = 20;
-            view.setUint32(pwpos + 0, hwnd, true);
-            view.setUint32(pwpos + 4, 0, true);
-            view.setInt32(pwpos + 8, left, true);
-            view.setInt32(pwpos + 12, top, true);
-            view.setInt32(pwpos + 16, Math.max(0, right - left), true);
-            view.setInt32(pwpos + 20, headerH, true);
-            view.setUint32(pwpos + 24, 0x0004 /* SWP_NOZORDER */, true);
-            view.setInt32(prc + 4, top + headerH, true);
+        // SysHeader32: HDM_INSERTITEMW (0x120A), HDM_SETITEMW (0x120C), HDM_LAYOUT (0x1205)
+        if (targetWin && targetWin.className.toUpperCase() === "SYSHEADER32") {
+          if (Msg === 0x120a || Msg === 0x120c) {
+            const mask = view.getUint32(lParam + 0, true);
+            const cxy = view.getInt32(lParam + 4, true);
+            const pszTextPtr = view.getUint32(lParam + 8, true);
+            const fmt = view.getInt32(lParam + 20, true);
+            const itemObj: any = {};
+            if (mask & 0x0001 /* HDI_WIDTH */) itemObj.width = cxy;
+            if (mask & 0x0002 /* HDI_TEXT */) itemObj.text = pszTextPtr ? ctx.readWideString(pszTextPtr) : "";
+            if (mask & 0x0004 /* HDI_FORMAT */) itemObj.fmt = fmt;
+            return SendMessage(hwnd, Msg, wParam, itemObj as any);
+          }
+          if (Msg === 0x1205) {
+            const prc = view.getUint32(lParam + 0, true);
+            const pwpos = view.getUint32(lParam + 4, true);
+            if (prc && pwpos) {
+              const left = view.getInt32(prc + 0, true);
+              const top = view.getInt32(prc + 4, true);
+              const right = view.getInt32(prc + 8, true);
+              const headerH = 20;
+              view.setUint32(pwpos + 0, hwnd, true);
+              view.setUint32(pwpos + 4, 0, true);
+              view.setInt32(pwpos + 8, left, true);
+              view.setInt32(pwpos + 12, top, true);
+              view.setInt32(pwpos + 16, Math.max(0, right - left), true);
+              view.setInt32(pwpos + 20, headerH, true);
+              view.setUint32(pwpos + 24, 0x0004 /* SWP_NOZORDER */, true);
+              view.setInt32(prc + 4, top + headerH, true);
+              return 1;
+            }
+            return 0;
+          }
+        }
+        // ToolbarWindow32: TB_ADDSTRINGW (0x044D), TB_INSERTBUTTONW (0x0443), TB_ADDBUTTONSW (0x0444)
+        if (targetWin && targetWin.className.toUpperCase() === "TOOLBARWINDOW32") {
+          const cs = (targetWin.controlState ??= {});
+          if (!cs.toolbarStrings) cs.toolbarStrings = [];
+          if (!cs.toolbarButtons) cs.toolbarButtons = [];
+          if (Msg === 0x044d /* TB_ADDSTRINGW */) {
+            const startIdx = cs.toolbarStrings.length;
+            let ptr = lParam;
+            while (ptr + 2 <= ctx.memory.buffer.byteLength) {
+              const s = ctx.readWideString(ptr);
+              if (!s) break;
+              cs.toolbarStrings.push(s);
+              ptr += (s.length + 1) * 2;
+            }
+            return startIdx;
+          }
+          if (Msg === 0x0443 /* TB_INSERTBUTTONW */ || Msg === 0x0415 /* TB_INSERTBUTTONA */) {
+            const iBitmap = view.getInt32(lParam + 0, true);
+            const idCommand = view.getInt32(lParam + 4, true);
+            const fsState = view.getUint8(lParam + 8);
+            const fsStyle = view.getUint8(lParam + 9);
+            const iString = view.getInt32(lParam + 16, true);
+            const text =
+              iString >= 0 && iString < cs.toolbarStrings.length
+                ? cs.toolbarStrings[iString]
+                : iString > 0xffff
+                ? ctx.readWideString(iString)
+                : undefined;
+            const idx = Math.max(0, Math.min(Number(wParam) || 0, cs.toolbarButtons.length));
+            cs.toolbarButtons.splice(idx, 0, { idCommand, iBitmap, fsState, fsStyle, text });
+            targetWin.customProps.buttonCount = cs.toolbarButtons.length;
             return 1;
           }
-          return 0;
+          if (Msg === 0x0444 /* TB_ADDBUTTONSW */ || Msg === 0x0414 /* TB_ADDBUTTONSA */) {
+            const count = Math.max(0, Number(wParam) || 0);
+            for (let bi = 0; bi < count; bi++) {
+              const base = lParam + bi * 20;
+              const iBitmap = view.getInt32(base + 0, true);
+              const idCommand = view.getInt32(base + 4, true);
+              const fsState = view.getUint8(base + 8);
+              const fsStyle = view.getUint8(base + 9);
+              const iString = view.getInt32(base + 16, true);
+              const text =
+                iString >= 0 && iString < cs.toolbarStrings.length
+                  ? cs.toolbarStrings[iString]
+                  : iString > 0xffff
+                  ? ctx.readWideString(iString)
+                  : undefined;
+              cs.toolbarButtons.push({ idCommand, iBitmap, fsState, fsStyle, text });
+            }
+            targetWin.customProps.buttonCount = cs.toolbarButtons.length;
+            return 1;
+          }
         }
         // MDICLIENT WM_MDICREATE (wide)
         if (Msg === 0x0220 && targetWin && targetWin.className.toUpperCase() === "MDICLIENT") {

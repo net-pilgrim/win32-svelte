@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import {
     kernel,
     SendMessage,
@@ -49,8 +50,41 @@
 
   let childCanvasRef = $state<HTMLCanvasElement | null>(null);
 
+  let isOwnerDrawListbox = $derived(
+    win.className.toUpperCase() === "LISTBOX" && (win.style & 0x0030) !== 0
+  );
+
+  let toolbarTopOffset = $derived.by(() => {
+    if (win.className.toUpperCase() !== "TOOLBARWINDOW32" || !win.parentHwnd) return win.y;
+    const siblings = kernel.windows
+      .filter(
+        (w) => w.parentHwnd === win.parentHwnd && w.visible && w.className.toUpperCase() === "TOOLBARWINDOW32"
+      )
+      .sort((a, b) => a.y - b.y);
+    const idx = siblings.findIndex((w) => w.hwnd === win.hwnd);
+    return idx >= 0 ? idx * 26 : win.y;
+  });
+
+  let ownerDrawContentWidth = $derived.by(() => {
+    const rows = win.controlState?.ownerDrawRows ?? [];
+    let maxW = 0;
+    for (const r of rows) {
+      for (const t of r.texts) {
+        const right = t.x + (t.width ?? Math.max(80, t.text.length * 7));
+        if (right > maxW) maxW = right;
+      }
+    }
+    return maxW;
+  });
+
+  function isNonWhiteBg(color?: string): boolean {
+    if (!color) return false;
+    const c = color.toLowerCase().replace(/\s+/g, "");
+    return c !== "#ffffff" && c !== "#fff" && c !== "rgb(255,255,255)";
+  }
+
   $effect(() => {
-    if (childCanvasRef && win.customProps?.hasCanvas) {
+    if (childCanvasRef && win.customProps?.hasCanvas && !isOwnerDrawListbox) {
       RegisterWindowCanvas(win.hwnd, childCanvasRef);
       SendMessage(win.hwnd, WM_PAINT, 0, 0);
     }
@@ -58,6 +92,87 @@
       UnregisterWindowCanvas(win.hwnd);
     };
   });
+
+  $effect(() => {
+    if (!isOwnerDrawListbox) return;
+    // Track reactive inputs that require regenerating ownerDrawRows
+    const _len = win.controlState?.items?.length ?? 0;
+    const _sel = win.controlState?.selectedIndex ?? -1;
+    const _w = win.width;
+    const _h = win.height;
+    void _len; void _sel; void _w; void _h;
+    untrack(() => {
+      SendMessage(win.hwnd, WM_PAINT, 0, 0);
+    });
+  });
+
+  function repaintSiblingOwnerDrawListboxes() {
+    if (win.parentHwnd === null) return;
+    for (const sib of kernel.windows) {
+      if (
+        sib.parentHwnd === win.parentHwnd &&
+        sib.className.toUpperCase() === "LISTBOX" &&
+        (sib.style & 0x0030) !== 0
+      ) {
+        SendMessage(sib.hwnd, WM_PAINT, 0, 0);
+      }
+    }
+  }
+
+  function onOwnerDrawRowClick(e: MouseEvent, idx: number) {
+    e.stopPropagation();
+    kernel.activeHwnd = win.hwnd;
+    if (win.controlState) {
+      win.controlState.selectedIndex = idx;
+    }
+    if (win.parentHwnd !== null) {
+      const cmdWParam = MAKEWPARAM(win.menuId ?? 0, LBN_SELCHANGE);
+      SendMessage(win.parentHwnd, WM_COMMAND, cmdWParam, win.hwnd);
+    }
+    repaintSiblingOwnerDrawListboxes();
+  }
+
+  function onOwnerDrawRowDblClick(e: MouseEvent, idx: number) {
+    e.stopPropagation();
+    kernel.activeHwnd = win.hwnd;
+    if (win.controlState) {
+      win.controlState.selectedIndex = idx;
+    }
+    if (win.parentHwnd !== null) {
+      const cmdWParam = MAKEWPARAM(win.menuId ?? 0, LBN_DBLCLK);
+      SendMessage(win.parentHwnd, WM_COMMAND, cmdWParam, win.hwnd);
+    }
+    repaintSiblingOwnerDrawListboxes();
+  }
+
+  function findMenuCommandLabel(hMenu: number | null | undefined, cmdId: number): string {
+    if (!hMenu || !cmdId) return "";
+    const rec = kernel.GetMenuRecord(hMenu);
+    if (!rec) return "";
+    for (const item of rec.items) {
+      if (item.id === cmdId && item.text) {
+        return item.text.split("\t")[0].replace(/&/g, "");
+      }
+      if (item.hSubMenu) {
+        const sub = findMenuCommandLabel(item.hSubMenu, cmdId);
+        if (sub) return sub;
+      }
+    }
+    return "";
+  }
+
+  function getToolbarButtonLabel(btn: { idCommand: number; text?: string }): string {
+    if (btn.text) return btn.text;
+    const parent = win.parentHwnd ? kernel.getWindow(win.parentHwnd) : null;
+    return findMenuCommandLabel(parent?.hMenu, btn.idCommand) || `#${btn.idCommand}`;
+  }
+
+  function onToolbarButtonClick(e: MouseEvent, cmdId: number) {
+    e.stopPropagation();
+    if (win.parentHwnd !== null && cmdId) {
+      SendMessage(win.parentHwnd, WM_COMMAND, MAKEWPARAM(cmdId, 0), win.hwnd);
+    }
+  }
 
   function onCustomChildPointerDown(e: PointerEvent) {
     SendMessage(win.hwnd, WM_LBUTTONDOWN, 1, MAKELPARAM(Math.round(e.offsetX), Math.round(e.offsetY)));
@@ -443,6 +558,151 @@
         <option value={i} selected={win.controlState?.selectedIndex === i}>{item}</option>
       {/each}
     </select>
+  {:else if win.className.toUpperCase() === "LISTBOX" && (win.style & 0x0030) !== 0}
+    <!-- Owner-Draw LISTBOX rendered as native Svelte DOM + 98.css (no canvas) -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="win32-control sunken-panel win32-ownerdraw-listbox {win.customProps?.className ?? ''}"
+      style="left: {win.x}px; top: {win.y}px; width: {win.width}px; height: {win.height}px; {win.customProps?.style ?? ''}"
+      role="listbox"
+      tabindex="0"
+    >
+      {#each win.controlState?.ownerDrawRows ?? [] as row (row.index)}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div
+          class="win32-od-row {row.selected ? 'selected' : ''}"
+          style="height: {row.height}px; min-width: {Math.max(win.width - 4, ownerDrawContentWidth)}px;"
+          role="option"
+          aria-selected={row.selected}
+          tabindex="-1"
+          onclick={(e) => onOwnerDrawRowClick(e, row.index)}
+          ondblclick={(e) => onOwnerDrawRowDblClick(e, row.index)}
+        >
+          {#if isNonWhiteBg(row.bgColor)}
+            <div
+              class="win32-od-bg"
+              style="left: {Math.max(0, row.bgLeft ?? 0)}px; background: {row.bgColor};"
+            ></div>
+          {/if}
+          {#if row.lines.length > 0}
+            <svg class="win32-od-lines" width="100%" height={row.height}>
+              {#each row.lines as ln}
+                <line
+                  x1={ln.x1 + 0.5}
+                  y1={ln.y1}
+                  x2={ln.x2 + 0.5}
+                  y2={ln.y2}
+                  stroke="#808080"
+                  stroke-width="1"
+                  stroke-dasharray="1,1"
+                />
+              {/each}
+            </svg>
+          {/if}
+          {#each row.icons as ic}
+            <span
+              class="win32-od-icon"
+              style="left: {ic.x}px; top: {Math.max(0, Math.floor((row.height - 13) / 2))}px; width: {ic.width}px; height: 13px;"
+            >
+              {#if ic.imageIndex === 4 || ic.imageIndex === 6 || ic.imageIndex === 7}
+                <!-- Open Win98 folder -->
+                <svg viewBox="0 0 16 13" width="16" height="13">
+                  <path d="M1 2h5l1.5 1.5H13v2H3.5L1 11V2z" fill="#e6c229" stroke="#806000" stroke-width="0.9"/>
+                  <path d="M3.5 5.5H15L13 11.5H1.5L3.5 5.5z" fill="#ffff80" stroke="#806000" stroke-width="0.9"/>
+                </svg>
+              {:else if ic.imageIndex === 3 || ic.imageIndex === 5 || ic.imageIndex === 8 || ic.imageIndex === 9}
+                <!-- Closed Win98 folder -->
+                <svg viewBox="0 0 16 13" width="16" height="13">
+                  <path d="M1 2.5h5l1.5 1.5H14.5v7.5H1V2.5z" fill="#f7da54" stroke="#806000" stroke-width="0.9"/>
+                  <path d="M1.5 4.5h12.5" stroke="#fff9c4" stroke-width="0.9"/>
+                  {#if ic.imageIndex === 8}
+                    <path d="M8 9.5V6M6 7.5L8 5.5l2 2" fill="none" stroke="#000080" stroke-width="1.2"/>
+                  {:else if ic.imageIndex === 5}
+                    <path d="M8 6v4M6 8h4" stroke="#000" stroke-width="1"/>
+                  {/if}
+                </svg>
+              {:else if ic.imageIndex === 2}
+                <!-- Win98 executable window icon -->
+                <svg viewBox="0 0 16 13" width="16" height="13">
+                  <rect x="2" y="1" width="12" height="11" fill="#ffffff" stroke="#404040" stroke-width="1"/>
+                  <rect x="2.5" y="1.5" width="11" height="2.5" fill="#000080"/>
+                  <rect x="4" y="6" width="8" height="1" fill="#808080"/>
+                  <rect x="4" y="8" width="5" height="1" fill="#808080"/>
+                </svg>
+              {:else if ic.imageIndex === 1}
+                <!-- Win98 document icon -->
+                <svg viewBox="0 0 16 13" width="16" height="13">
+                  <path d="M3 1h7l3 3v8H3V1z" fill="#ffffff" stroke="#404040" stroke-width="0.9"/>
+                  <path d="M10 1v3h3" fill="#dfdfdf" stroke="#404040" stroke-width="0.8"/>
+                  <path d="M5 5.5h6M5 7.5h6M5 9.5h4" stroke="#000080" stroke-width="0.9"/>
+                </svg>
+              {:else}
+                <!-- Generic Win98 file icon -->
+                <svg viewBox="0 0 16 13" width="16" height="13">
+                  <path d="M3 1h7l3 3v8H3V1z" fill="#ffffff" stroke="#404040" stroke-width="0.9"/>
+                  <path d="M10 1v3h3" fill="#dfdfdf" stroke="#404040" stroke-width="0.8"/>
+                </svg>
+              {/if}
+            </span>
+          {/each}
+          {#each row.texts as t}
+            <span
+              class="win32-od-text"
+              style="left: {t.x}px; line-height: {row.height}px; color: {t.color}; {t.width ? `width: ${t.width}px;` : ''} {t.align ? `text-align: ${t.align};` : ''}"
+            >{t.text}</span>
+          {/each}
+        </div>
+      {/each}
+    </div>
+  {:else if win.className.toUpperCase() === "SYSHEADER32"}
+    <div
+      class="win32-control win32-header {win.customProps?.className ?? ''}"
+      style="left: {win.x}px; top: {win.y}px; width: {win.width}px; height: {win.height || 20}px; {win.customProps?.style ?? ''}"
+    >
+      {#each win.controlState?.headerColumns ?? [] as col}
+        {#if col.width > 0}
+          <div
+            class="win32-header-col"
+            style="width: {col.width}px; {(col.fmt ?? 0) & 1 ? 'justify-content: flex-end;' : ''}"
+          >{col.text}</div>
+        {/if}
+      {/each}
+      <div class="win32-header-col win32-header-filler"></div>
+    </div>
+  {:else if win.className.toUpperCase() === "TOOLBARWINDOW32"}
+    <div
+      class="win32-control win32-toolbar {win.customProps?.className ?? ''}"
+      style="left: 0; right: 0; top: {toolbarTopOffset}px; height: 26px; width: auto; {win.customProps?.style ?? ''}"
+      role="toolbar"
+    >
+      {#each win.controlState?.toolbarButtons ?? [] as btn}
+        {#if (btn.fsStyle & 0x01) !== 0}
+          <div class="win32-tb-sep"></div>
+        {:else}
+          {@const label = getToolbarButtonLabel(btn)}
+          <button
+            type="button"
+            class="win32-tb-btn"
+            title={label}
+            onclick={(e) => onToolbarButtonClick(e, btn.idCommand)}
+          >
+            {#if btn.text}
+              <svg viewBox="0 0 16 13" width="14" height="12" class="win32-tb-icon">
+                {#if btn.text.includes(":")}
+                  <rect x="1" y="3" width="14" height="7" rx="1" fill="#dfdfdf" stroke="#404040" stroke-width="1"/>
+                  <rect x="11" y="5.5" width="2" height="2" fill="#008000"/>
+                {:else}
+                  <path d="M1 2.5h5l1.5 1.5H14.5v7.5H1V2.5z" fill="#f7da54" stroke="#806000" stroke-width="0.9"/>
+                {/if}
+              </svg>
+              <span>{btn.text}</span>
+            {:else}
+              <span>{label}</span>
+            {/if}
+          </button>
+        {/if}
+      {/each}
+    </div>
   {:else if win.className.toUpperCase() === "PROGRESS" || win.className.toUpperCase() === "MSCTLS_PROGRESS32"}
     <div
       class="win32-control progress-indicator segmented {win.customProps?.className ?? ''}"
@@ -801,5 +1061,157 @@
     margin: 0;
     align-items: center;
     background: var(--surface, #c0c0c0);
+    z-index: 2;
+  }
+
+  .win32-ownerdraw-listbox {
+    background: #ffffff;
+    overflow: auto;
+    box-sizing: border-box;
+    padding: 1px 0;
+    font-family: "MS Sans Serif", "Pixelated MS Sans Serif", Tahoma, Arial, sans-serif;
+    font-size: 11px;
+    color: #000000;
+  }
+
+  .win32-od-row {
+    position: relative;
+    width: 100%;
+    cursor: default;
+    user-select: none;
+    box-sizing: border-box;
+  }
+
+  .win32-od-bg {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    pointer-events: none;
+  }
+
+  .win32-od-lines {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  .win32-od-icon {
+    position: absolute;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .win32-od-text {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    display: block;
+    white-space: pre;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: "MS Sans Serif", "Pixelated MS Sans Serif", Tahoma, Arial, sans-serif;
+    font-size: 11px;
+    pointer-events: none;
+  }
+
+  .win32-header {
+    display: flex;
+    align-items: stretch;
+    background: #c0c0c0;
+    overflow: hidden;
+    box-sizing: border-box;
+    border-bottom: 1px solid #808080;
+  }
+
+  .win32-header-col {
+    display: flex;
+    align-items: center;
+    padding: 0 5px;
+    font-family: "MS Sans Serif", "Pixelated MS Sans Serif", Tahoma, Arial, sans-serif;
+    font-size: 11px;
+    color: #000000;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-shrink: 0;
+    box-sizing: border-box;
+    background: #c0c0c0;
+    box-shadow:
+      inset -1px -1px #0a0a0a,
+      inset 1px 1px #ffffff,
+      inset -2px -2px #808080,
+      inset 2px 2px #dfdfdf;
+  }
+
+  .win32-header-filler {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .win32-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 4px;
+    background: #c0c0c0;
+    border-bottom: 1px solid #808080;
+    box-shadow: inset 0 1px 0 #ffffff;
+    box-sizing: border-box;
+    overflow: hidden;
+    z-index: 2;
+  }
+
+  .win32-tb-sep {
+    width: 2px;
+    height: 18px;
+    margin: 0 3px;
+    border-left: 1px solid #808080;
+    border-right: 1px solid #ffffff;
+    flex-shrink: 0;
+  }
+
+  .win32-tb-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 21px;
+    min-width: unset;
+    min-height: unset;
+    padding: 0 6px;
+    margin: 0;
+    background: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    border-radius: 0;
+    font-family: "MS Sans Serif", "Pixelated MS Sans Serif", Tahoma, Arial, sans-serif;
+    font-size: 11px;
+    color: #000000;
+    cursor: default;
+    white-space: nowrap;
+  }
+
+  .win32-tb-btn:hover {
+    box-shadow:
+      inset -1px -1px #0a0a0a,
+      inset 1px 1px #ffffff,
+      inset -2px -2px #808080,
+      inset 2px 2px #dfdfdf;
+  }
+
+  .win32-tb-btn:active {
+    box-shadow:
+      inset -1px -1px #ffffff,
+      inset 1px 1px #0a0a0a,
+      inset -2px -2px #dfdfdf,
+      inset 2px 2px #808080;
+  }
+
+  .win32-tb-icon {
+    flex-shrink: 0;
   }
 </style>

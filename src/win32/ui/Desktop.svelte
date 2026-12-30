@@ -245,6 +245,22 @@
       action: () => StartWasmApp(140, 90, "/wasm/waveplayer.wasm"),
     },
     {
+      id: "wine_file",
+      title: "Wine File Manager",
+      icon: "📂",
+      x: 286,
+      y: 416,
+      action: () => StartWasmApp(125, 65, "/wasm-demo/winefile.wasm"),
+    },
+    {
+      id: "frhed_wasm",
+      title: "Frhed Hex Editor",
+      icon: "🔢",
+      x: 286,
+      y: 496,
+      action: () => StartWasmApp(110, 55, "/wasm-demo/frhed.wasm"),
+    },
+    {
       id: "recycle",
       title: "Recycle Bin",
       icon: "🗑️",

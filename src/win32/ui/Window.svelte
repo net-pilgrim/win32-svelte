@@ -257,17 +257,30 @@
     SendMessage(win.hwnd, WM_KEYUP, e.keyCode, lParam);
   }
 
-  let isActive = $derived(
-    kernel.activeHwnd === win.hwnd ||
-      (!isMdiChild &&
-        kernel.windows.some(
-          (w) =>
-            w.hwnd === kernel.activeHwnd &&
-            (w.parentHwnd === win.hwnd ||
-              kernel.getWindow(w.parentHwnd ?? 0)?.parentHwnd === win.hwnd)
-        ))
-  );
+  function isHwndOrDescendant(targetHwnd: number | null, ancestorHwnd: number): boolean {
+    let cur = targetHwnd;
+    let depth = 0;
+    while (cur && depth < 10) {
+      if (cur === ancestorHwnd) return true;
+      cur = kernel.getWindow(cur)?.parentHwnd ?? null;
+      depth++;
+    }
+    return false;
+  }
+
+  let isActive = $derived(isHwndOrDescendant(kernel.activeHwnd, win.hwnd));
   let children = $derived(kernel.windows.filter((w) => w.parentHwnd === win.hwnd));
+  let visibleToolbarCount = $derived(
+    children.filter((c) => c.visible && c.className.toUpperCase() === "TOOLBARWINDOW32").length
+  );
+  let hasVisibleStatusBar = $derived(
+    children.some(
+      (c) =>
+        c.visible &&
+        (c.className.toLowerCase() === "msctls_statusbar32" ||
+          c.className.toUpperCase() === "STATUSBAR")
+    )
+  );
 
   // Dragging state
   let isDragging = $state(false);
@@ -277,7 +290,15 @@
   let isResizing = $state(false);
   let resizeStart = { x: 0, y: 0, width: 0, height: 0 };
 
-  function onFocusWindow() {
+  function onFocusWindow(e?: PointerEvent) {
+    if (isMdiChild) {
+      e?.stopPropagation();
+      const mdiClient = win.parentHwnd ? kernel.getWindow(win.parentHwnd) : null;
+      const frameWin = mdiClient?.parentHwnd ? kernel.getWindow(mdiClient.parentHwnd) : null;
+      if (frameWin) {
+        kernel.BringToFront(frameWin.hwnd);
+      }
+    }
     kernel.BringToFront(win.hwnd);
     if (isMdiChild && win.parentHwnd) {
       SendMessage(win.parentHwnd, 0x0222 /* WM_MDIACTIVATE */, win.hwnd, 0);
@@ -511,7 +532,7 @@
         <canvas
           bind:this={canvasRef}
           class="win32-client-canvas"
-          style="{win.customProps?.backgroundColor ? `background-color: ${win.customProps.backgroundColor} !important;` : ''} {win.customProps?.canvasStyle ?? ''}"
+          style="{isMdiChild && children.length > 0 ? 'background-color: #c0c0c0 !important;' : win.customProps?.backgroundColor ? `background-color: ${win.customProps.backgroundColor} !important;` : ''} {win.customProps?.canvasStyle ?? ''}"
           width={win.customProps?.canvasWidth ?? clientCanvasWidth}
           height={win.customProps?.canvasHeight ?? clientCanvasHeight}
           onpointerdown={onCanvasPointerDown}
@@ -531,7 +552,7 @@
         {#if child.className.toUpperCase() === "MDICLIENT"}
           <div
             class="win32-control win32-mdiclient-viewport sunken-panel"
-            style="width: 100%; height: 100%; position: relative; overflow: hidden; background: #808080; flex: 1;"
+            style="width: 100%; height: 100%; position: relative; z-index: 0; isolation: isolate; overflow: hidden; background: #808080; flex: 1;{visibleToolbarCount > 0 ? ` margin-top: ${visibleToolbarCount * 26}px;` : ''}{hasVisibleStatusBar ? ' margin-bottom: 22px;' : ''}"
           >
             {#each kernel.windows.filter((w) => w.parentHwnd === child.hwnd) as mdiChild (mdiChild.hwnd)}
               <Self window={mdiChild} isMdiChild={true} />
@@ -597,6 +618,8 @@
 
   .client-area {
     position: relative;
+    z-index: 1;
+    isolation: isolate;
     flex: 1;
     overflow: hidden;
     margin: 1px;

@@ -42,6 +42,33 @@
     activeSubSubmenu = null;
   }
 
+  function fitSubmenuToViewport(node: HTMLElement) {
+    if (typeof window === "undefined") return;
+    const rect = node.getBoundingClientRect();
+    const taskbarMargin = 32;
+    const topMargin = 4;
+    const maxBottom = window.innerHeight - taskbarMargin;
+    const availableHeight = maxBottom - topMargin;
+
+    if (node.classList.contains("start-nested-submenu")) {
+      if (rect.bottom > maxBottom) {
+        const shiftUp = Math.min(rect.bottom - maxBottom, Math.max(0, rect.top - topMargin));
+        node.style.top = `${-2 - shiftUp}px`;
+      }
+    } else {
+      if (rect.top < topMargin) {
+        const shiftDown = Math.min(topMargin - rect.top, Math.max(0, maxBottom - rect.bottom));
+        node.style.bottom = `${-2 - shiftDown}px`;
+      }
+      const updatedRect = node.getBoundingClientRect();
+      if (updatedRect.height > availableHeight) {
+        node.style.maxHeight = `${availableHeight}px`;
+        node.style.overflowY = "auto";
+      }
+    }
+    return {};
+  }
+
   function handleItemClick(item: MenuItem) {
     if (!item.action) return;
     executeAction(() => {
@@ -216,6 +243,7 @@
                 role="menu"
                 tabindex="-1"
                 onmouseleave={handleSubmenuLeave}
+                use:fitSubmenuToViewport
               >
                 {#each item.items as subItem}
                   {#if subItem.type === "divider"}
@@ -242,6 +270,7 @@
                           class="start-submenu start-nested-submenu {flat ? 'flat' : 'beveled'}"
                           role="menu"
                           tabindex="-1"
+                          use:fitSubmenuToViewport
                         >
                           {#each subItem.items as leafItem}
                             {#if leafItem.type === "divider"}
@@ -406,6 +435,10 @@
     outline: none;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  .submenu-item {
+    padding: 3px 10px;
   }
 
   .start-parent-item {

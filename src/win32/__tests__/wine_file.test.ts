@@ -90,6 +90,32 @@ async function testWineFile() {
   assert(uniqueYs.length >= 4 && uniqueYs[1] - uniqueYs[0] <= 24, `Unexpected row height spacing: ${JSON.stringify(uniqueYs)}`);
   console.log(`✓ Painted left tree (${leftTexts.length} labels, row height ${uniqueYs[1] - uniqueYs[0]}px) & right file pane (${rightTexts.length} texts)`);
 
+  // Verify pure-Svelte owner-draw rows, SysHeader32 columns, and ToolbarWindow32 buttons (no canvas required)
+  assert(!leftPane.customProps?.hasCanvas && !rightPane.customProps?.hasCanvas, "Owner-draw LISTBOX panes should render via Svelte DOM, not canvas");
+  const leftOdRows = leftPane.controlState?.ownerDrawRows ?? [];
+  const rightOdRows = rightPane.controlState?.ownerDrawRows ?? [];
+  assert(leftOdRows.length >= 4 && leftOdRows.some((r) => r.icons.length > 0 && r.texts.some((t) => t.text === "My Documents")), "Expected Svelte ownerDrawRows on left pane");
+  assert(rightOdRows.length >= 3 && rightOdRows.some((r) => r.texts.some((t) => t.text === "My Documents")), "Expected Svelte ownerDrawRows on right pane");
+  const headers = kernel.windows.filter((w) => w.className.toUpperCase() === "SYSHEADER32");
+  assert(headers.length === 2 && headers.every((h) => (h.controlState?.headerColumns ?? []).some((c) => c.text === "Name")), "Expected SysHeader32 Name columns");
+  const toolbars = kernel.windows.filter((w) => w.parentHwnd === frameWin.hwnd && w.className.toUpperCase() === "TOOLBARWINDOW32");
+  assert(toolbars.length === 2 && toolbars.some((t) => (t.controlState?.toolbarButtons ?? []).some((b) => b.text === "C:\\")), "Expected ToolbarWindow32 drivebar with C:\\ button");
+  console.log(`✓ Verified pure-Svelte panes (${leftOdRows.length} left / ${rightOdRows.length} right rows), 2 SysHeader32 headers, and 2 ToolbarWindow32 bars`);
+
+  // Simulate clicking "My Documents" in left tree -> verify selection highlight & right pane update
+  const myDocsIdx = leftOdRows.findIndex((r) => r.texts.some((t) => t.text === "My Documents"));
+  assert(myDocsIdx >= 0, "Could not locate My Documents row in left pane");
+  kernel.activeHwnd = leftPane.hwnd;
+  leftPane.controlState!.selectedIndex = myDocsIdx;
+  SendMessage(leftPane.parentHwnd!, 0x0111 /* WM_COMMAND */, (1 /* LBN_SELCHANGE */ << 16) | 3, leftPane.hwnd);
+  SendMessage(leftPane.hwnd, 0x000f /* WM_PAINT */, 0, 0);
+  SendMessage(rightPane.hwnd, 0x000f /* WM_PAINT */, 0, 0);
+  const selectedRow = leftPane.controlState?.ownerDrawRows?.[myDocsIdx];
+  assert(selectedRow?.selected && selectedRow.bgColor === "rgb(0,0,128)", `Expected navy selection highlight, got ${JSON.stringify(selectedRow)}`);
+  const updatedRightTexts = (rightPane.controlState?.ownerDrawRows ?? []).flatMap((r) => r.texts.map((t) => t.text));
+  assert(updatedRightTexts.includes("Welcome.txt"), `Expected Welcome.txt after selecting My Documents, got ${JSON.stringify(updatedRightTexts)}`);
+  console.log("✓ Clicking My Documents in left tree highlighted row in navy and navigated right pane to Welcome.txt");
+
   // Open a second MDI child window via Window -> New Window (ID_WINDOW_NEW)
   SendMessage(frameWin.hwnd, 0x0111 /* WM_COMMAND */, ID_WINDOW_NEW, 0);
   const mdiChildren = kernel.windows.filter((w) => w.className === "WFS_Tree");

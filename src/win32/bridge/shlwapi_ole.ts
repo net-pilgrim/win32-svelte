@@ -255,6 +255,22 @@ export function shlwapiOleApis(ctx: BridgeContext): Record<string, any> {
       const win = kernel.getWindow(hTb);
       if (win) {
         win.customProps.buttonCount = iNumButtons;
+        win.controlState = { ...(win.controlState ?? {}), toolbarButtons: [], toolbarStrings: [] };
+        if (_lpButtons && iNumButtons > 0 && ctx.memory) {
+          const dv = new DataView(ctx.memory.buffer);
+          const stride = _uStructSize >= 20 ? _uStructSize : 20;
+          for (let bi = 0; bi < iNumButtons; bi++) {
+            const base = _lpButtons + bi * stride;
+            if (base + 20 > ctx.memory.buffer.byteLength) break;
+            const iBitmap = dv.getInt32(base + 0, true);
+            const idCommand = dv.getInt32(base + 4, true);
+            const fsState = dv.getUint8(base + 8);
+            const fsStyle = dv.getUint8(base + 9);
+            const iString = dv.getInt32(base + 16, true);
+            const text = iString > 0xffff ? ctx.readWideString(iString) : undefined;
+            win.controlState.toolbarButtons!.push({ idCommand, iBitmap, fsState, fsStyle, text });
+          }
+        }
       }
       return hTb;
     },
@@ -846,23 +862,43 @@ export function shlwapiOleApis(ctx: BridgeContext): Record<string, any> {
         dv.setInt32(lprc + 12, top + fontSize, true);
         return fontSize;
       }
-      if (hdc?.ctx && lprc && text.length > 0) {
+      if (lprc && text.length > 0) {
         const dv = new DataView(ctx.memory.buffer);
         const left = dv.getInt32(lprc + 0, true);
         const top = dv.getInt32(lprc + 4, true);
         const right = dv.getInt32(lprc + 8, true);
         const bottom = dv.getInt32(lprc + 12, true);
-        hdc.ctx.font = `${fontSize}px ${fontObj?.faceName || "MS Sans Serif"}, sans-serif`;
-        hdc.ctx.fillStyle = hdc.textColor || "#000000";
-        hdc.ctx.textBaseline = "top";
-        let x = left;
-        if (format & 0x0002 /* DT_RIGHT */) {
-          x = Math.max(left, right - text.length * charW);
-        } else if (format & 0x0001 /* DT_CENTER */) {
-          x = left + Math.max(0, Math.floor((right - left - text.length * charW) / 2));
+        const odRow = (hdc as any)?._ownerDrawRow;
+        if (odRow) {
+          const topOff = odRow._rcTop ?? 0;
+          const align: "left" | "center" | "right" =
+            (format & 0x0002 /* DT_RIGHT */)
+              ? "right"
+              : (format & 0x0001 /* DT_CENTER */)
+              ? "center"
+              : "left";
+          odRow.texts.push({
+            x: left,
+            y: top - topOff,
+            width: right > left ? right - left : undefined,
+            text,
+            color: hdc?.textColor || "#000000",
+            align,
+          });
         }
-        const y = (format & 0x0004 /* DT_VCENTER */) ? top + Math.max(0, Math.floor((bottom - top - fontSize) / 2)) : top;
-        hdc.ctx.fillText(text, x, y);
+        if (hdc?.ctx) {
+          hdc.ctx.font = `${fontSize}px "${fontObj?.faceName || "MS Sans Serif"}", "Pixelated MS Sans Serif", Tahoma, sans-serif`;
+          hdc.ctx.fillStyle = hdc.textColor || "#000000";
+          hdc.ctx.textBaseline = "top";
+          let x = left;
+          if (format & 0x0002 /* DT_RIGHT */) {
+            x = Math.max(left, right - text.length * charW);
+          } else if (format & 0x0001 /* DT_CENTER */) {
+            x = left + Math.max(0, Math.floor((right - left - text.length * charW) / 2));
+          }
+          const y = (format & 0x0004 /* DT_VCENTER */) ? top + Math.max(0, Math.floor((bottom - top - fontSize) / 2)) : top;
+          hdc.ctx.fillText(text, x, y);
+        }
       }
       return fontSize;
     },
@@ -944,8 +980,19 @@ export function shlwapiOleApis(ctx: BridgeContext): Record<string, any> {
       dy: number
     ) => {
       const hdc = ctx.hdcMap.get(hdcHandle);
+      const odRow = (hdc as any)?._ownerDrawRow;
+      if (odRow) {
+        const topOff = odRow._rcTop ?? 0;
+        odRow.icons.push({
+          x,
+          y: y - topOff,
+          width: dx || 16,
+          height: dy || 13,
+          imageIndex: i,
+        });
+      }
       if (hdc?.ctx) {
-        // Draw compact folder/file icon glyph onto owner-draw canvas
+        // Fallback canvas glyph when an explicit canvas is registered
         const w = dx || 14;
         const h = dy || 12;
         hdc.ctx.fillStyle = i >= 3 ? "#f5cc45" : "#d8e4f0";

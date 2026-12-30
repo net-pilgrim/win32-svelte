@@ -345,19 +345,32 @@ export function registerBuiltInClasses(kernel: Win32Kernel): void {
           if ((win.style & 0x0030) !== 0 && win.parentHwnd) {
             const itemH = cs.itemHeight ?? 16;
             const count = win.controlState.items.length;
-            const maxRows = Math.min(count, Math.max(1, Math.ceil((win.height || 300) / itemH)));
-            for (let i = 0; i < maxRows; i++) {
+            const rows: any[] = [];
+            for (let i = 0; i < count; i++) {
+              const isSelected = i === win.controlState.selectedIndex;
+              const row: any = {
+                index: i,
+                height: itemH,
+                selected: isSelected,
+                lines: [],
+                icons: [],
+                texts: [],
+                _rcTop: i * itemH,
+              };
               kernel.SendMessage(win.parentHwnd, 0x002b /* WM_DRAWITEM */, win.menuId ?? 0, {
                 CtlType: 2 /* ODT_LISTBOX */,
                 CtlID: win.menuId ?? 0,
                 itemID: i,
                 itemAction: 1 /* ODA_DRAWENTIRE */,
-                itemState: i === win.controlState.selectedIndex ? 1 /* ODS_SELECTED */ : 0,
+                itemState: isSelected ? 0x0011 /* ODS_SELECTED | ODS_FOCUS */ : 0,
                 hwndItem: hwnd,
                 rcItem: { left: 0, top: i * itemH, right: win.width || 240, bottom: (i + 1) * itemH },
                 itemData: cs.itemData[i] ?? 0,
+                _recordRow: row,
               } as any);
+              rows.push(row);
             }
+            cs.ownerDrawRows = rows;
             return 0;
           }
           break;
@@ -372,15 +385,29 @@ export function registerBuiltInClasses(kernel: Win32Kernel): void {
       const win = kernel.getWindow(hwnd);
       if (!win) return 0;
       const cs = (win.controlState ??= {}) as any;
-      if (!Array.isArray(cs.columns)) cs.columns = [];
-      if (msg === 0x1200 /* HDM_GETITEMCOUNT */) return cs.columns.length;
+      if (!Array.isArray(cs.headerColumns)) cs.headerColumns = [];
+      if (msg === 0x1200 /* HDM_GETITEMCOUNT */) return cs.headerColumns.length;
       if (msg === 0x1201 || msg === 0x120a /* HDM_INSERTITEMA/W */) {
-        cs.columns.splice(wParam, 0, lParam);
-        return wParam;
+        const col =
+          typeof lParam === "object" && lParam !== null
+            ? { text: String(lParam.text ?? ""), width: Number(lParam.width ?? 80), fmt: Number(lParam.fmt ?? 0) }
+            : { text: "", width: 80, fmt: 0 };
+        const idx = Math.max(0, Math.min(Number(wParam) || 0, cs.headerColumns.length));
+        cs.headerColumns.splice(idx, 0, col);
+        return idx;
       }
       if (msg === 0x1204 || msg === 0x120c /* HDM_SETITEMA/W */) {
-        cs.columns[wParam] = lParam;
-        return 1;
+        const idx = Number(wParam);
+        if (idx >= 0 && idx < cs.headerColumns.length && typeof lParam === "object" && lParam !== null) {
+          const cur = cs.headerColumns[idx];
+          cs.headerColumns[idx] = {
+            text: lParam.text !== undefined ? String(lParam.text) : cur.text,
+            width: lParam.width !== undefined ? Number(lParam.width) : cur.width,
+            fmt: lParam.fmt !== undefined ? Number(lParam.fmt) : cur.fmt,
+          };
+          return 1;
+        }
+        return 0;
       }
       return kernel.DefWindowProc(hwnd, msg, wParam, lParam);
     };

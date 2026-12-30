@@ -137,7 +137,7 @@ import { splitMnemonic, unescapeMnemonic } from "./mnemonic";
     font-size: 11px;
     font-family: "MS Sans Serif", "Pixelated MS Sans Serif", Arial, sans-serif;
     position: relative;
-    z-index: 50;
+    z-index: 100;
   }
 
   .menu-bar-entry {

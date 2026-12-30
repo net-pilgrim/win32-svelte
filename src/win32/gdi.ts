@@ -336,7 +336,7 @@ export function TextOut(hdc: HDC, x: number, y: number, text: string): boolean {
     const fontStyle = fontObj.italic ? "italic " : "";
     const fontWeight = fontObj.weight >= 700 ? "bold " : "";
     const fontSize = Math.abs(fontObj.height) || 12;
-    ctx.font = `${fontStyle}${fontWeight}${fontSize}px "${fontObj.faceName || "MS Sans Serif"}", sans-serif`;
+    ctx.font = `${fontStyle}${fontWeight}${fontSize}px "${fontObj.faceName || "MS Sans Serif"}", "Pixelated MS Sans Serif", Tahoma, sans-serif`;
   } else {
     ctx.font = '12px "MS Sans Serif", "Pixelated MS Sans Serif", Tahoma, sans-serif';
   }

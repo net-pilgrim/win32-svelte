@@ -871,6 +871,17 @@ export function gdiApis(ctx: BridgeContext) {
     LineTo: (hdcHandle: number, x: number, y: number) => {
       const hdc = ctx.hdcMap.get(hdcHandle);
       if (!hdc) return 0;
+      const odRow = (hdc as any)._ownerDrawRow;
+      if (odRow) {
+        const topOff = odRow._rcTop ?? 0;
+        odRow.lines.push({
+          x1: hdc.currentPoint.x,
+          y1: hdc.currentPoint.y - topOff,
+          x2: x,
+          y2: y - topOff,
+          color: hdc.currentPen?.color || "#808080",
+        });
+      }
       if ((hdc as any).svgRecorder) {
         (hdc as any).svgRecorder.recordLineTo(x, y);
       }
@@ -929,6 +940,11 @@ export function gdiApis(ctx: BridgeContext) {
       if ((hdc as any).svgRecorder) {
         (hdc as any).svgRecorder.recordTextOut(x, y, text);
       }
+      const odRowA = (hdc as any)._ownerDrawRow;
+      if (odRowA && text.length > 0) {
+        const topOff = odRowA._rcTop ?? 0;
+        odRowA.texts.push({ x, y: y - topOff, text, color: hdc.textColor || "#000000", align: "left" });
+      }
       if ((hdc as any).pathActive) {
         if (!(hdc as any).pathText) (hdc as any).pathText = [];
         (hdc as any).pathText.push({ text, x, y });
@@ -952,6 +968,11 @@ export function gdiApis(ctx: BridgeContext) {
       }
       if ((hdc as any).svgRecorder) {
         (hdc as any).svgRecorder.recordTextOut(x, y, text);
+      }
+      const odRowW = (hdc as any)._ownerDrawRow;
+      if (odRowW && text.length > 0) {
+        const topOff = odRowW._rcTop ?? 0;
+        odRowW.texts.push({ x, y: y - topOff, text, color: hdc.textColor || "#000000", align: "left" });
       }
       if ((hdc as any).pathActive) {
         if (!(hdc as any).pathText) (hdc as any).pathText = [];
@@ -977,7 +998,7 @@ export function gdiApis(ctx: BridgeContext) {
         try {
           const fontStyle = fontObj?.italic ? "italic " : "";
           const fontWeight = (fontObj?.weight ?? 400) >= 700 ? "bold " : "";
-          hdc.ctx.font = `${fontStyle}${fontWeight}${height}px "${fontObj?.faceName || "MS Sans Serif"}", sans-serif`;
+          hdc.ctx.font = `${fontStyle}${fontWeight}${height}px "${fontObj?.faceName || "MS Sans Serif"}", "Pixelated MS Sans Serif", Tahoma, sans-serif`;
           width = Math.round(hdc.ctx.measureText(str).width);
         } catch {}
       }
@@ -1115,7 +1136,7 @@ export function gdiApis(ctx: BridgeContext) {
           const fontStyle = obj.italic ? "italic " : "";
           const fontWeight = obj.weight >= 700 ? "bold " : "";
           const fontSize = Math.abs(obj.height) || 12;
-          hdc.ctx.font = `${fontStyle}${fontWeight}${fontSize}px "${obj.faceName || "MS Sans Serif"}", sans-serif`;
+          hdc.ctx.font = `${fontStyle}${fontWeight}${fontSize}px "${obj.faceName || "MS Sans Serif"}", "Pixelated MS Sans Serif", Tahoma, sans-serif`;
         }
         return prev;
       }
@@ -1167,6 +1188,11 @@ export function gdiApis(ctx: BridgeContext) {
           type: "brush" as const,
           color: ctx.colorRefToRgb(hBrushHandle),
         };
+        const odRow = (hdc as any)._ownerDrawRow;
+        if (odRow) {
+          odRow.bgColor = brush.color;
+          odRow.bgLeft = left;
+        }
         return FillRect(hdc, rc, brush) ? 1 : 0;
       }
       return 1;

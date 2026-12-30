@@ -188,6 +188,57 @@ export interface ListViewRow {
   content?: string;
 }
 
+export interface OwnerDrawLine {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color?: string;
+}
+
+export interface OwnerDrawIcon {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  imageIndex: number;
+}
+
+export interface OwnerDrawText {
+  x: number;
+  y: number;
+  width?: number;
+  text: string;
+  color: string;
+  align?: "left" | "center" | "right";
+}
+
+export interface OwnerDrawRow {
+  index: number;
+  height: number;
+  selected: boolean;
+  bgColor?: string;
+  bgLeft?: number;
+  lines: OwnerDrawLine[];
+  icons: OwnerDrawIcon[];
+  texts: OwnerDrawText[];
+  _rcTop?: number;
+}
+
+export interface HeaderColumn {
+  text: string;
+  width: number;
+  fmt?: number;
+}
+
+export interface ToolbarButtonItem {
+  idCommand: number;
+  iBitmap: number;
+  fsState: number;
+  fsStyle: number;
+  text?: string;
+}
+
 export interface WindowRecord {
   hwnd: HWND;
   parentHwnd: HWND | null;
@@ -233,6 +284,10 @@ export interface WindowRecord {
     listColumns?: ListViewColumn[];
     listRows?: ListViewRow[];
     selectedRowIndex?: number;
+    ownerDrawRows?: OwnerDrawRow[];
+    headerColumns?: HeaderColumn[];
+    toolbarButtons?: ToolbarButtonItem[];
+    toolbarStrings?: string[];
     // Monaco Code Editor Control (MONACO_EDIT)
     monacoLanguage?: string;
     monacoTheme?: "vs" | "vs-dark" | "hc-black";
