@@ -13,6 +13,7 @@ import {
   GetDlgItemText,
   resolveResourceBundle,
 } from "../dialog";
+import { loadAccelerators, translateAccelerator } from "./menus_resources";
 
 export function dialogsApis(ctx: BridgeContext) {
   const mod: any = {
@@ -184,16 +185,23 @@ export function dialogsApis(ctx: BridgeContext) {
     GetDlgItemText: (...args: any[]) => mod.GetDlgItemTextA(...args),
 
     SendDlgItemMessageA: (
-      _hDlg: number,
-      _nIDDlgItem: number,
-      _Msg: number,
-      _wParam: number,
-      _lParam: number
-    ) => 0,
+      hDlg: number,
+      nIDDlgItem: number,
+      Msg: number,
+      wParam: number,
+      lParam: number
+    ) => {
+      const child = kernel.windows.find((w) => w.parentHwnd === hDlg && w.menuId === nIDDlgItem);
+      if (!child) return 0;
+      const res = SendMessage(child.hwnd, Msg, wParam, lParam);
+      return typeof res === "number" ? res : 0;
+    },
     SendDlgItemMessage: (...args: any[]) => mod.SendDlgItemMessageA(...args),
 
-    LoadAcceleratorsW: (_hInstance: number, _lpTableName: number) => 1,
-    TranslateAcceleratorW: (_hWnd: number, _hAccTable: number, _lpMsg: number) => 0,
+    LoadAcceleratorsW: (hInstance: number, lpTableName: number) =>
+      loadAccelerators(ctx, hInstance, lpTableName, true),
+    TranslateAcceleratorW: (hWnd: number, hAccTable: number, lpMsg: number) =>
+      translateAccelerator(ctx, hWnd, hAccTable, lpMsg),
 
     MonitorFromRect: (_lprc: number, _dwFlags: number) => 1,
     GetMonitorInfoW: (_hMonitor: number, lpmi: number) => {

@@ -818,7 +818,14 @@ public:
     HWND GetSafeHwnd() const { return m_hWnd; }
 
     void CalcWindowRect(LPRECT lpClientRect, UINT nAdjustType = 0) {
-        // Simple default implementation
+        (void)nAdjustType;
+        if (!lpClientRect) return;
+        ::AdjustWindowRectEx(
+            lpClientRect,
+            (DWORD)::GetWindowLongA(m_hWnd, GWL_STYLE),
+            ::GetMenu(m_hWnd) != 0,
+            (DWORD)::GetWindowLongA(m_hWnd, GWL_EXSTYLE)
+        );
     }
 
     BOOL SetWindowPos(const CWnd* pWndInsertAfter, int x, int y, int cx, int cy, UINT nFlags) {

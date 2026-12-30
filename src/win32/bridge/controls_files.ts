@@ -18,6 +18,7 @@ function queueVfsFlush(fileName: string, bytes: Uint8Array): void {
 }
 
 export function controlsFilesApis(ctx: BridgeContext) {
+  let currentDirectory = "C:\\";
   const mod: any = {
     // --- Chapter 09: Child Window Controls, Files & Environment ---
     GetDialogBaseUnits: () => (16 << 16) | 8,
@@ -52,7 +53,7 @@ export function controlsFilesApis(ctx: BridgeContext) {
     SetClassLongPtr: (hWnd: number, nIndex: number, dwNewLong: number) =>
       mod.SetClassLongA(hWnd, nIndex, dwNewLong),
 
-    GetKeyState: (_nVirtKey: number) => 0,
+    GetKeyState: (nVirtKey: number) => ctx.keyStates.get(nVirtKey & 0xff) ?? 0,
 
     CallWindowProcA: (
       lpPrevWndFunc: number,
@@ -140,12 +141,18 @@ export function controlsFilesApis(ctx: BridgeContext) {
       mod.GetEnvironmentVariableA(lpName, lpBuffer, nSize),
 
     GetCurrentDirectoryA: (nBufferLength: number, lpBuffer: number) => {
-      return ctx.writeCString(lpBuffer, "C:\\", nBufferLength);
+      return ctx.writeCString(lpBuffer, currentDirectory, nBufferLength);
     },
     GetCurrentDirectory: (nBufferLength: number, lpBuffer: number) =>
       mod.GetCurrentDirectoryA(nBufferLength, lpBuffer),
 
-    SetCurrentDirectoryA: (_lpPathName: number) => 1,
+    SetCurrentDirectoryA: (lpPathName: number) => {
+      if (!lpPathName || !ctx.memory) return 0;
+      const next = ctx.readCString(lpPathName).trim();
+      if (!next) return 0;
+      currentDirectory = next;
+      return 1;
+    },
     SetCurrentDirectory: (lpPathName: number) => mod.SetCurrentDirectoryA(lpPathName),
 
     CreateFileA: (

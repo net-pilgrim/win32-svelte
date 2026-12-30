@@ -1,10 +1,77 @@
 import type { BridgeContext } from "./context";
-import { kernel, DestroyWindow, MessageBox } from "../kernel.svelte";
+import { kernel, DestroyWindow, MessageBox, SendMessage } from "../kernel.svelte";
 import {
   LoadString as LoadStringFromBundle,
   LoadMenu as LoadMenuFromBundle,
   resolveResourceBundle,
 } from "../dialog";
+
+export function loadAccelerators(
+  ctx: BridgeContext,
+  hInstance: number,
+  lpTableName: number,
+  wide: boolean
+): number {
+  const nameKey =
+    lpTableName > 0xffff && ctx.memory
+      ? (wide ? ctx.readWideString(lpTableName) : ctx.readCString(lpTableName))
+      : String(lpTableName);
+  const bundle =
+    ctx.options.resourceBundle ||
+    resolveResourceBundle(hInstance) ||
+    resolveResourceBundle(ctx.hInstance);
+  const table =
+    bundle?.accelerators?.[nameKey] ??
+    bundle?.accelerators?.[nameKey.toUpperCase()] ??
+    Object.values(bundle?.accelerators ?? {}).find(
+      (t) => String(t.id) === nameKey || t.name?.toUpperCase() === nameKey.toUpperCase()
+    );
+  return ctx.accelMap.allocate(table?.items ?? []);
+}
+
+export function translateAccelerator(
+  ctx: BridgeContext,
+  hWnd: number,
+  hAccTable: number,
+  lpMsg: number
+): number {
+  if (!ctx.memory || !lpMsg || !hAccTable) return 0;
+  const items = ctx.accelMap.get(hAccTable);
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  const view = new DataView(ctx.memory.buffer);
+  const msg = view.getUint32(lpMsg + 4, true);
+  if (msg !== 0x0100 /* WM_KEYDOWN */ && msg !== 0x0104 /* WM_SYSKEYDOWN */ && msg !== 0x0102 /* WM_CHAR */) {
+    return 0;
+  }
+  const key = view.getUint32(lpMsg + 8, true);
+  const ctrlDown = ((ctx.keyStates.get(0x11 /* VK_CONTROL */) ?? 0) & 0x8000) !== 0;
+  const shiftDown = ((ctx.keyStates.get(0x10 /* VK_SHIFT */) ?? 0) & 0x8000) !== 0;
+  const altDown = ((ctx.keyStates.get(0x12 /* VK_MENU */) ?? 0) & 0x8000) !== 0 || msg === 0x0104;
+
+  for (const item of items) {
+    const isVirt = (item.flags & 0x01 /* FVIRTKEY */) !== 0;
+    const reqShift = (item.flags & 0x04 /* FSHIFT */) !== 0;
+    const reqCtrl = (item.flags & 0x08 /* FCONTROL */) !== 0;
+    const reqAlt = (item.flags & 0x10 /* FALT */) !== 0;
+    const targetCode =
+      typeof item.event === "number"
+        ? item.event
+        : item.event.length === 1
+          ? item.event.toUpperCase().charCodeAt(0)
+          : 0;
+    if (isVirt) {
+      if (msg === 0x0102) continue;
+      if (key === targetCode && ctrlDown === reqCtrl && shiftDown === reqShift && altDown === reqAlt) {
+        SendMessage(hWnd, 0x0111 /* WM_COMMAND */, (1 << 16) | (item.id & 0xffff), 0);
+        return 1;
+      }
+    } else if (msg === 0x0102 && key === (typeof item.event === "number" ? item.event : item.event.charCodeAt(0))) {
+      SendMessage(hWnd, 0x0111 /* WM_COMMAND */, (1 << 16) | (item.id & 0xffff), 0);
+      return 1;
+    }
+  }
+  return 0;
+}
 
 export function loadMenuA(ctx: BridgeContext, hInstance: number, lpMenuName: any): number {
   let nameStr = "";
@@ -396,10 +463,12 @@ export function menusResourcesApis(ctx: BridgeContext) {
       return ctx.jspiEnabled ? promise : 1;
     },
 
-    LoadAcceleratorsA: (_hInstance: number, _lpTableName: number) => ++ctx.nextGdiHandle,
+    LoadAcceleratorsA: (hInstance: number, lpTableName: number) =>
+      loadAccelerators(ctx, hInstance, lpTableName, false),
     LoadAccelerators: (...args: any[]) => mod.LoadAcceleratorsA(...args),
 
-    TranslateAcceleratorA: (_hWnd: number, _hAccTable: number, _lpMsg: number) => 0,
+    TranslateAcceleratorA: (hWnd: number, hAccTable: number, lpMsg: number) =>
+      translateAccelerator(ctx, hWnd, hAccTable, lpMsg),
     TranslateAccelerator: (...args: any[]) => mod.TranslateAcceleratorA(...args),
 
     FindResourceA: (_hModule: number, _lpName: number, _lpType: number) => ++ctx.nextGdiHandle,

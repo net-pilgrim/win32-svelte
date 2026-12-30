@@ -14,6 +14,8 @@ export interface BridgeContext {
   gdiMap: HandleTable<any>;
   comObjectMap: HandleTable<any>;
   metafileMap: HandleTable<any>;
+  dropMap: HandleTable<any>;
+  accelMap: HandleTable<any>;
   globalAllocMap: HandleTable<{ size: number; flags: number; locked: number }>;
   openFileMap: HandleTable<{
     fileName: string;
@@ -31,6 +33,9 @@ export interface BridgeContext {
   windowLongs: Map<string, number>;
   hdcRop2: Map<number, number>;
   fileDataCache: Map<string, Uint8Array>;
+  keyStates: Map<number, number>;
+  subclasses: Map<number, Array<{ pfn: number; uId: number; dwRefData: number; prevWndProc: WndProc }>>;
+  lastError: number;
   cursorPos: { x: number; y: number };
   capturedHwnd: number | null;
   timerMap: Map<number, any>;

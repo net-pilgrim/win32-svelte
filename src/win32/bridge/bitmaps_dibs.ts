@@ -1,4 +1,5 @@
 import type { BridgeContext } from "./context";
+import { vfs } from "../kernel.svelte";
 import { HDC, GetDC, CreateSolidBrush } from "../gdi";
 import { resolveResourceBundle, FindBitmapResource, FindIconResource } from "../dialog";
 import { parseDibInfo, renderDibToCanvas } from "./dib_utils";
@@ -303,8 +304,21 @@ export function bitmapsDibsApis(ctx: BridgeContext) {
     },
     CreatePatternBrush: (_hbm: number) => mod.CreateHatchBrush(0, 0x008080),
 
-    SetStretchBltMode: (_hdcHandle: number, _mode: number) => 1,
-    GetStretchBltMode: (_hdcHandle: number) => 1,
+    SetStretchBltMode: (hdcHandle: number, mode: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      const prev = (hdc as any)?.stretchBltMode ?? 1;
+      if (hdc) {
+        (hdc as any).stretchBltMode = mode;
+        if (hdc.ctx && "imageSmoothingEnabled" in hdc.ctx) {
+          hdc.ctx.imageSmoothingEnabled = mode === 4 /* HALFTONE */;
+        }
+      }
+      return prev;
+    },
+    GetStretchBltMode: (hdcHandle: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      return (hdc as any)?.stretchBltMode ?? 1;
+    },
 
     LockWindowUpdate: (_hWndLock: number) => 1,
     GetDesktopWindow: () => 0,
@@ -590,7 +604,19 @@ export function bitmapsDibsApis(ctx: BridgeContext) {
       return file.position;
     },
 
-    DeleteFileA: (_lpFileName: number) => 1,
+    DeleteFileA: (lpFileName: number) => {
+      if (!lpFileName || !ctx.memory) return 0;
+      const fileName = ctx.readCString(lpFileName);
+      if (!fileName) return 0;
+      const lower = fileName.toLowerCase();
+      for (const key of Array.from(ctx.fileDataCache.keys())) {
+        if (key.toLowerCase() === lower) {
+          ctx.fileDataCache.delete(key);
+        }
+      }
+      vfs.DeleteFile(fileName).catch(() => {});
+      return 1;
+    },
     DeleteFile: (...args: any[]) => mod.DeleteFileA(...args),
   };
 

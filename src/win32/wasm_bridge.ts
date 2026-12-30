@@ -75,6 +75,8 @@ export const HANDLE_BASE = {
   COM_OBJECT: 7000,
   HDC: 8000,
   GDI: 9000,
+  DROP: 11000,
+  ACCEL: 12000,
 } as const;
 
 export class Win32WasmRuntime implements BridgeContext {
@@ -122,6 +124,11 @@ export class Win32WasmRuntime implements BridgeContext {
   public ownedTopLevelHwnds = new Set<number>();
   public fileDataCache = new Map<string, Uint8Array>();
   public metafileMap = new HandleTable<any>(HANDLE_BASE.METAFILE);
+  public dropMap = new HandleTable<any>(HANDLE_BASE.DROP);
+  public accelMap = new HandleTable<any>(HANDLE_BASE.ACCEL);
+  public keyStates = new Map<number, number>();
+  public subclasses = new Map<number, Array<{ pfn: number; uId: number; dwRefData: number; prevWndProc: WndProc }>>();
+  public lastError = 0;
   public static sharedEmfFiles = sharedEmfFiles;
   public peekMessageCount = 0;
   public timerMap = new Map<number, ReturnType<typeof setInterval>>();
@@ -638,6 +645,7 @@ export class Win32WasmRuntime implements BridgeContext {
         "DialogBox",
         "SQLExecDirectA",
         "SQLExecDirect",
+        "Sleep",
       ];
       for (const name of suspendingNames) {
         if (typeof win32Imports[name] === "function") {
@@ -737,6 +745,10 @@ export class Win32WasmRuntime implements BridgeContext {
     this.registeredClasses.clear();
     this.globalAllocMap.clear();
     this.openFileMap.clear();
+    this.dropMap.clear();
+    this.accelMap.clear();
+    this.keyStates.clear();
+    this.subclasses.clear();
     this.ownedTopLevelHwnds.clear();
     this.poePoemPtr = 0;
     for (const [, t] of this.activeThreads) {

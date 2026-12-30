@@ -14,7 +14,7 @@ import {
   GetSystemMetrics,
 } from "../kernel.svelte";
 import { GetWindowCanvas, InvalidateRect } from "../gdi";
-import { MessageBeep } from "../audio";
+import { MessageBeep, audio } from "../audio";
 import { WM_DESTROY } from "../constants";
 import { StartNotepad } from "../../samples/notepad";
 import { FindIconResource, resolveResourceBundle } from "../dialog";
@@ -25,6 +25,76 @@ export function userCoreApis(
   ctx: BridgeContext,
   logWasmStub: (api: string, ...args: any[]) => void = () => {}
 ): Record<string, any> {
+  const cursorCssById: Record<number, string> = {
+    32512: "default",
+    32513: "text",
+    32514: "wait",
+    32515: "crosshair",
+    32516: "n-resize",
+    32642: "nwse-resize",
+    32643: "nesw-resize",
+    32644: "ew-resize",
+    32645: "ns-resize",
+    32646: "move",
+    32648: "not-allowed",
+    32649: "pointer",
+    32650: "progress",
+    32651: "help",
+  };
+  let currentCursor = 32512;
+  let cursorShowCount = 0;
+
+  const findHandles = new Map<number, { entries: Array<{ name: string; size: number }>; index: number }>();
+  let nextFindHandle = 1;
+
+  const wildcardToRegex = (pattern: string): RegExp => {
+    const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+    return new RegExp(`^${escaped}$`, "i");
+  };
+
+  const writeFindData = (lpFindFileData: number, entry: { name: string; size: number }, wide: boolean) => {
+    if (!ctx.memory || !lpFindFileData) return;
+    const view = new DataView(ctx.memory.buffer);
+    view.setUint32(lpFindFileData + 0, 0x80 /* FILE_ATTRIBUTE_NORMAL */, true);
+    view.setUint32(lpFindFileData + 28, 0, true); // nFileSizeHigh
+    view.setUint32(lpFindFileData + 32, entry.size >>> 0, true); // nFileSizeLow
+    if (wide) {
+      ctx.writeWideString(lpFindFileData + 44, entry.name, 260);
+    } else {
+      ctx.writeCString(lpFindFileData + 44, entry.name, 260);
+    }
+  };
+
+  const findFirst = (patternRaw: string, lpFindFileData: number, wide: boolean): number => {
+    if (!patternRaw || !lpFindFileData || !ctx.memory) {
+      ctx.lastError = 2;
+      return -1;
+    }
+    const normPattern = patternRaw.replace(/\//g, "\\");
+    const lastSlash = normPattern.lastIndexOf("\\");
+    const dirPrefix = lastSlash >= 0 ? normPattern.slice(0, lastSlash + 1).toLowerCase() : "";
+    const fileMask = lastSlash >= 0 ? normPattern.slice(lastSlash + 1) : normPattern;
+    const rx = wildcardToRegex(fileMask || "*");
+    const matches: Array<{ name: string; size: number }> = [];
+    for (const [key, bytes] of ctx.fileDataCache.entries()) {
+      const normKey = key.replace(/\//g, "\\");
+      const kSlash = normKey.lastIndexOf("\\");
+      const kDir = kSlash >= 0 ? normKey.slice(0, kSlash + 1).toLowerCase() : "";
+      const kName = kSlash >= 0 ? normKey.slice(kSlash + 1) : normKey;
+      if ((!dirPrefix || kDir === dirPrefix) && rx.test(kName)) {
+        matches.push({ name: kName, size: bytes.byteLength });
+      }
+    }
+    if (matches.length === 0) {
+      ctx.lastError = 2; // ERROR_FILE_NOT_FOUND
+      return -1;
+    }
+    const handle = nextFindHandle++;
+    findHandles.set(handle, { entries: matches, index: 1 });
+    writeFindData(lpFindFileData, matches[0], wide);
+    return handle;
+  };
+
   const registerWasmClass = (ptr: number, wide: boolean, ex: boolean): number => {
     if (!ctx.memory || !ctx.table) return 0;
     const view = new DataView(ctx.memory.buffer);
@@ -53,6 +123,18 @@ export function userCoreApis(
       lParam: LPARAM
     ): LRESULT => {
       if (!ctx.table) return 0;
+      let finalWParam: any = wParam;
+      if (uMsg === 0x0100 /* WM_KEYDOWN */ && typeof wParam === "number") {
+        const vk = wParam & 0xff;
+        const prev = ctx.keyStates.get(vk) ?? 0;
+        ctx.keyStates.set(vk, 0x8000 | ((prev ^ 1) & 1));
+      } else if (uMsg === 0x0101 /* WM_KEYUP */ && typeof wParam === "number") {
+        const vk = wParam & 0xff;
+        const prev = ctx.keyStates.get(vk) ?? 0;
+        ctx.keyStates.set(vk, prev & 1);
+      } else if (uMsg === 0x0233 /* WM_DROPFILES */ && typeof wParam === "object" && wParam !== null) {
+        finalWParam = ctx.dropMap.allocate(wParam);
+      }
       let finalLParam = lParam;
       if (ex && uMsg === 0x004e && typeof lParam === "object" && lParam !== null && ctx.memory) {
         const nm = lParam as any;
@@ -75,11 +157,11 @@ export function userCoreApis(
           fnIdx,
           hwnd,
           uMsg,
-          typeof wParam === "number" ? wParam : 0,
+          typeof finalWParam === "number" ? finalWParam : 0,
           typeof finalLParam === "number" ? finalLParam : 0
         );
       } else {
-        res = DefWindowProc(hwnd, uMsg, wParam, finalLParam);
+        res = DefWindowProc(hwnd, uMsg, finalWParam, finalLParam);
       }
       if (uMsg === WM_DESTROY && ctx.ownedTopLevelHwnds.delete(hwnd) && ctx.ownedTopLevelHwnds.size === 0) {
         ctx.destroy();
@@ -255,8 +337,11 @@ export function userCoreApis(
     },
     LoadIconW: (hInstance: number, lpIconName: number) => mod.LoadIconA(hInstance, lpIconName),
 
-    LoadCursorA: (_hInstance: number, _lpCursorName: number) => {
-      return 1; // Standard cursor handle
+    LoadCursorA: (_hInstance: number, lpCursorName: number) => {
+      if (lpCursorName > 0 && lpCursorName <= 0xffff && cursorCssById[lpCursorName]) {
+        return lpCursorName;
+      }
+      return 32512; // IDC_ARROW
     },
     LoadCursorW: (hInstance: number, lpCursorName: number) => mod.LoadCursorA(hInstance, lpCursorName),
 
@@ -368,8 +453,21 @@ export function userCoreApis(
       return 0;
     },
 
-    SetCursor: (_hCursor: number) => 1,
-    ShowCursor: (_bShow: number) => 1,
+    SetCursor: (hCursor: number) => {
+      const prev = currentCursor;
+      currentCursor = hCursor;
+      if (typeof document !== "undefined" && document.body) {
+        document.body.style.cursor = hCursor === 0 ? "none" : (cursorCssById[hCursor] ?? "default");
+      }
+      return prev;
+    },
+    ShowCursor: (bShow: number) => {
+      cursorShowCount += bShow !== 0 ? 1 : -1;
+      if (typeof document !== "undefined" && document.body) {
+        document.body.style.cursor = cursorShowCount < 0 ? "none" : (cursorCssById[currentCursor] ?? "default");
+      }
+      return cursorShowCount;
+    },
 
     TranslateMessage: (_lpMsg: number) => {
       logWasmStub("TranslateMessage", _lpMsg);
@@ -383,19 +481,29 @@ export function userCoreApis(
     DispatchMessageW: (...args: any[]) => mod.DispatchMessageA(...args),
 
     PlaySoundA: (
-      _pszSound: number,
+      pszSound: number,
       _hmod: number,
-      _fdwSound: number
+      fdwSound: number
     ) => {
+      if (!pszSound) return 1;
+      const isAliasOrFile = (fdwSound & 0x0004 /* SND_MEMORY */) === 0;
+      const name = isAliasOrFile && pszSound > 0xffff && ctx.memory ? ctx.readCString(pszSound).toLowerCase() : "";
+      if (name.includes("hand") || name.includes("critical") || name.includes("chord")) {
+        audio.playChord();
+      } else if (name.includes("asterisk") || name.includes("question") || name.includes("chime")) {
+        audio.playChime();
+      } else if (name.includes("tada") || name.includes("exit") || name.includes("start")) {
+        audio.playTada();
+      } else {
+        audio.playDing();
+      }
       return 1;
     },
 
     sndPlaySoundA: (
-      _pszSound: number,
-      _fuSound: number
-    ) => {
-      return 1;
-    },
+      pszSound: number,
+      fuSound: number
+    ) => mod.PlaySoundA(pszSound, 0, fuSound),
 
     DefWindowProcA: (
       hwnd: number,
@@ -974,13 +1082,31 @@ export function userCoreApis(
       return str.length + 1;
     },
 
-    SetForegroundWindow: (_hWnd: number) => 1,
-    IsWindowEnabled: (_hWnd: number) => 1,
+    SetForegroundWindow: (hWnd: number) => (kernel.SwitchToWindow(hWnd) ? 1 : 0),
+    IsWindowEnabled: (hWnd: number) => (kernel.getWindow(hWnd)?.enabled ? 1 : 0),
     GetDriveTypeA: (_lpRootPathName: number) => 3 /* DRIVE_FIXED */,
-    GetLastError: () => 0,
-    FindFirstFileA: (_lpFileName: number, _lpFindFileData: number) => 0,
-    FindNextFileA: (_hFindFile: number, _lpFindFileData: number) => 0,
-    FindClose: (_hFindFile: number) => 1,
+    GetLastError: () => ctx.lastError,
+    SetLastError: (dwErrCode: number) => {
+      ctx.lastError = dwErrCode >>> 0;
+    },
+    FindFirstFileA: (lpFileName: number, lpFindFileData: number) => {
+      const pattern = lpFileName && ctx.memory ? ctx.readCString(lpFileName) : "";
+      return findFirst(pattern, lpFindFileData, false);
+    },
+    FindFirstFileW: (lpFileName: number, lpFindFileData: number) => {
+      const pattern = lpFileName && ctx.memory ? ctx.readWideString(lpFileName) : "";
+      return findFirst(pattern, lpFindFileData, true);
+    },
+    FindNextFileA: (hFindFile: number, lpFindFileData: number) => {
+      const state = findHandles.get(hFindFile);
+      if (!state || state.index >= state.entries.length) {
+        ctx.lastError = 18; // ERROR_NO_MORE_FILES
+        return 0;
+      }
+      writeFindData(lpFindFileData, state.entries[state.index++], false);
+      return 1;
+    },
+    FindClose: (hFindFile: number) => (findHandles.delete(hFindFile) ? 1 : 0),
 
     GetCurrentPositionEx: (hdc: number, lppt: number) => {
       if (lppt && ctx.memory) {
@@ -1060,7 +1186,24 @@ export function userCoreApis(
     },
 
     GetFileAttributesA: (_lpFileName: number) => 0x80 /* FILE_ATTRIBUTE_NORMAL */,
-    SystemTimeToFileTime: (_lpSystemTime: number, _lpFileTime: number) => 1,
+    SystemTimeToFileTime: (lpSystemTime: number, lpFileTime: number) => {
+      if (!lpSystemTime || !lpFileTime || !ctx.memory) return 0;
+      const view = new DataView(ctx.memory.buffer);
+      const year = view.getUint16(lpSystemTime, true);
+      const month = view.getUint16(lpSystemTime + 2, true);
+      const day = view.getUint16(lpSystemTime + 6, true);
+      const hour = view.getUint16(lpSystemTime + 8, true);
+      const minute = view.getUint16(lpSystemTime + 10, true);
+      const second = view.getUint16(lpSystemTime + 12, true);
+      const ms = view.getUint16(lpSystemTime + 14, true);
+      if (year < 1601 || month < 1 || month > 12 || day < 1 || day > 31) return 0;
+      const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+      if (Number.isNaN(utcMs)) return 0;
+      const ticks = (BigInt(utcMs) + 11644473600000n) * 10000n;
+      view.setUint32(lpFileTime, Number(ticks & 0xffffffffn), true);
+      view.setUint32(lpFileTime + 4, Number((ticks >> 32n) & 0xffffffffn), true);
+      return 1;
+    },
     InitCommonControlsEx: (_picce: number) => 1,
     InitCommonControls: () => {},
   };

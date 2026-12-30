@@ -7,6 +7,7 @@ export interface MultimediaBridgeContext {
   table: WebAssembly.Table | null;
   nextTimerId: number;
   timerMap: Map<number, any>;
+  fileDataCache?: Map<string, Uint8Array>;
   readCString(ptr: number): string;
   writeCString(ptr: number, str: string, maxLen: number): number;
   logWasmStub?(api: string, ...args: any[]): void;
@@ -16,6 +17,25 @@ export interface MultimediaBridgeContext {
 export function createMultimediaImports(ctx: MultimediaBridgeContext) {
   const log = (api: string, ...args: any[]) =>
     ctx.logWasmStub ? ctx.logWasmStub(api, ...args) : ctx.logStub?.(api, ...args);
+
+  const mmioFiles = new Map<number, { fileName: string; data: Uint8Array; len: number; pos: number; dirty: boolean }>();
+  let nextMmioHandle = 1;
+  const ensureMmioCap = (f: { data: Uint8Array }, needed: number) => {
+    if (needed <= f.data.length) return;
+    const grown = new Uint8Array(Math.max(needed, f.data.length * 2, 256));
+    grown.set(f.data);
+    f.data = grown;
+  };
+  const writeU32LE = (buf: Uint8Array, off: number, val: number) => {
+    buf[off] = val & 0xff;
+    buf[off + 1] = (val >>> 8) & 0xff;
+    buf[off + 2] = (val >>> 16) & 0xff;
+    buf[off + 3] = (val >>> 24) & 0xff;
+  };
+  const readU32LE = (buf: Uint8Array, off: number) =>
+    (buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)) >>> 0;
+  const FOURCC_RIFF = 0x46464952;
+  const FOURCC_LIST = 0x5453494c;
   const mmImports = {
     waveOutOpen: (phwo: number, _uDeviceID: number, pwfx: number, dwCallback: number, dwInstance: number, fdwOpen: number) => {
       let channels = 2;
@@ -147,13 +167,144 @@ export function createMultimediaImports(ctx: MultimediaBridgeContext) {
       return 0;
     },
 
-    mmioOpenA: (szFilename: number, lpmmioinfo: number, fdwOpen: number) => 1,
-    mmioClose: (hmmio: number, fuClose: number) => 0,
-    mmioCreateChunk: (hmmio: number, pmmcki: number, fuCreate: number) => 0,
-    mmioAscend: (hmmio: number, pmmcki: number, fuAscend: number) => 0,
-    mmioDescend: (hmmio: number, pmmcki: number, pmmckiParent: number, fuDescend: number) => 0,
-    mmioRead: (hmmio: number, pch: number, cch: number) => cch,
-    mmioWrite: (hmmio: number, pch: number, cch: number) => cch,
+    mmioOpenA: (szFilename: number, _lpmmioinfo: number, fdwOpen: number) => {
+      const fileName = szFilename && ctx.memory ? ctx.readCString(szFilename) : "";
+      const isCreate = (fdwOpen & 0x1000 /* MMIO_CREATE */) !== 0;
+      let existing: Uint8Array | undefined;
+      if (!isCreate && fileName && ctx.fileDataCache) {
+        const lower = fileName.toLowerCase();
+        for (const [k, v] of ctx.fileDataCache.entries()) {
+          if (k.toLowerCase() === lower) {
+            existing = v;
+            break;
+          }
+        }
+      }
+      if ((fdwOpen & 0x00010000 /* MMIO_EXIST */) !== 0) {
+        return existing ? 1 : 0;
+      }
+      const data = existing ? new Uint8Array(existing) : new Uint8Array(0);
+      const handle = nextMmioHandle++;
+      mmioFiles.set(handle, { fileName, data, len: data.length, pos: 0, dirty: isCreate });
+      return handle;
+    },
+    mmioClose: (hmmio: number, _fuClose: number) => {
+      const f = mmioFiles.get(hmmio);
+      if (!f) return 260; // MMIOERR_INVALIDFILE
+      if (f.dirty && f.fileName && ctx.fileDataCache) {
+        ctx.fileDataCache.set(f.fileName, f.data.slice(0, f.len));
+      }
+      mmioFiles.delete(hmmio);
+      return 0;
+    },
+    mmioCreateChunk: (hmmio: number, pmmcki: number, fuCreate: number) => {
+      const f = mmioFiles.get(hmmio);
+      if (!f || !pmmcki || !ctx.memory) return 260;
+      const dv = new DataView(ctx.memory.buffer);
+      let ckid = dv.getUint32(pmmcki + 0, true);
+      const cksize = dv.getUint32(pmmcki + 4, true);
+      const fccType = dv.getUint32(pmmcki + 8, true);
+      const isContainer = (fuCreate & 0x0020 /* MMIO_CREATERIFF */) !== 0 || (fuCreate & 0x0040 /* MMIO_CREATELIST */) !== 0;
+      if ((fuCreate & 0x0020) !== 0) ckid = FOURCC_RIFF;
+      else if ((fuCreate & 0x0040) !== 0) ckid = FOURCC_LIST;
+      const headerSize = isContainer ? 12 : 8;
+      ensureMmioCap(f, f.pos + headerSize);
+      writeU32LE(f.data, f.pos, ckid);
+      writeU32LE(f.data, f.pos + 4, cksize);
+      if (isContainer) writeU32LE(f.data, f.pos + 8, fccType);
+      const dataOffset = f.pos + 8;
+      f.pos += headerSize;
+      if (f.pos > f.len) f.len = f.pos;
+      f.dirty = true;
+      dv.setUint32(pmmcki + 0, ckid, true);
+      dv.setUint32(pmmcki + 12, dataOffset, true);
+      dv.setUint32(pmmcki + 16, 0x10000000 /* MMIO_DIRTY */, true);
+      return 0;
+    },
+    mmioAscend: (hmmio: number, pmmcki: number, _fuAscend: number) => {
+      const f = mmioFiles.get(hmmio);
+      if (!f || !pmmcki || !ctx.memory) return 260;
+      const dv = new DataView(ctx.memory.buffer);
+      const dataOffset = dv.getUint32(pmmcki + 12, true);
+      const flags = dv.getUint32(pmmcki + 16, true);
+      if ((flags & 0x10000000 /* MMIO_DIRTY */) !== 0) {
+        const size = Math.max(0, f.pos - dataOffset);
+        dv.setUint32(pmmcki + 4, size, true);
+        if (dataOffset >= 4) writeU32LE(f.data, dataOffset - 4, size);
+        if (size & 1) {
+          ensureMmioCap(f, f.pos + 1);
+          f.data[f.pos++] = 0;
+          if (f.pos > f.len) f.len = f.pos;
+        }
+        dv.setUint32(pmmcki + 16, flags & ~0x10000000, true);
+        f.dirty = true;
+      } else {
+        const cksize = dv.getUint32(pmmcki + 4, true);
+        f.pos = Math.min(f.len, dataOffset + cksize + (cksize & 1));
+      }
+      return 0;
+    },
+    mmioDescend: (hmmio: number, pmmcki: number, pmmckiParent: number, fuDescend: number) => {
+      const f = mmioFiles.get(hmmio);
+      if (!f || !pmmcki || !ctx.memory) return 260;
+      const dv = new DataView(ctx.memory.buffer);
+      const wantCkid = dv.getUint32(pmmcki + 0, true);
+      const wantFcc = dv.getUint32(pmmcki + 8, true);
+      let limit = f.len;
+      if (pmmckiParent) {
+        const pOff = dv.getUint32(pmmckiParent + 12, true);
+        const pSize = dv.getUint32(pmmckiParent + 4, true);
+        limit = Math.min(limit, pOff + pSize);
+      }
+      const findChunk = (fuDescend & 0x0010 /* MMIO_FINDCHUNK */) !== 0;
+      const findRiff = (fuDescend & 0x0020 /* MMIO_FINDRIFF */) !== 0;
+      const findList = (fuDescend & 0x0040 /* MMIO_FINDLIST */) !== 0;
+      while (f.pos + 8 <= limit) {
+        const ckid = readU32LE(f.data, f.pos);
+        const cksize = readU32LE(f.data, f.pos + 4);
+        const dataOffset = f.pos + 8;
+        const isContainer = ckid === FOURCC_RIFF || ckid === FOURCC_LIST;
+        const fccType = isContainer && dataOffset + 4 <= limit ? readU32LE(f.data, dataOffset) : 0;
+        const matched =
+          findRiff ? (ckid === FOURCC_RIFF && (!wantFcc || fccType === wantFcc))
+          : findList ? (ckid === FOURCC_LIST && (!wantFcc || fccType === wantFcc))
+          : findChunk ? (ckid === wantCkid)
+          : true;
+        if (matched) {
+          dv.setUint32(pmmcki + 0, ckid, true);
+          dv.setUint32(pmmcki + 4, cksize, true);
+          if (isContainer) dv.setUint32(pmmcki + 8, fccType, true);
+          dv.setUint32(pmmcki + 12, dataOffset, true);
+          dv.setUint32(pmmcki + 16, 0, true);
+          f.pos = isContainer ? dataOffset + 4 : dataOffset;
+          return 0;
+        }
+        f.pos = dataOffset + cksize + (cksize & 1);
+      }
+      return 265; // MMIOERR_CHUNKNOTFOUND
+    },
+    mmioRead: (hmmio: number, pch: number, cch: number) => {
+      const f = mmioFiles.get(hmmio);
+      if (!f || !pch || !ctx.memory || cch < 0) return -1;
+      const avail = Math.max(0, Math.min(cch, f.len - f.pos));
+      if (avail > 0) {
+        new Uint8Array(ctx.memory.buffer, pch, avail).set(f.data.subarray(f.pos, f.pos + avail));
+        f.pos += avail;
+      }
+      return avail;
+    },
+    mmioWrite: (hmmio: number, pch: number, cch: number) => {
+      const f = mmioFiles.get(hmmio);
+      if (!f || !pch || !ctx.memory || cch < 0) return -1;
+      if (cch > 0) {
+        ensureMmioCap(f, f.pos + cch);
+        f.data.set(new Uint8Array(ctx.memory.buffer, pch, cch), f.pos);
+        f.pos += cch;
+        if (f.pos > f.len) f.len = f.pos;
+        f.dirty = true;
+      }
+      return cch;
+    },
     mmioStringToFOURCCA: (sz: number, uFlags: number) => {
       const str = ctx.readCString(sz);
       const c0 = (str.charCodeAt(0) || 0) & 0xff;
@@ -213,7 +364,14 @@ export function createMultimediaImports(ctx: MultimediaBridgeContext) {
       }, 50);
       return 0;
     },
-    inet_addr: (cp: number) => 0x0100007f, // 127.0.0.1
+    inet_addr: (cp: number) => {
+      if (!cp || !ctx.memory) return 0xffffffff;
+      const parts = ctx.readCString(cp).trim().split(".");
+      if (parts.length !== 4) return 0xffffffff;
+      const octets = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : -1));
+      if (octets.some((n) => n < 0 || n > 255)) return 0xffffffff;
+      return ((octets[0] | (octets[1] << 8) | (octets[2] << 16) | (octets[3] << 24)) >>> 0);
+    },
     htons: (val: number) => ((val & 0xff) << 8) | ((val >> 8) & 0xff),
     htonl: (val: number) => (((val & 0xff) << 24) | ((val & 0xff00) << 8) | ((val >> 8) & 0xff00) | ((val >> 24) & 0xff)) >>> 0,
     ntohs: (val: number) => ((val & 0xff) << 8) | ((val >> 8) & 0xff),

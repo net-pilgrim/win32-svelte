@@ -117,7 +117,20 @@ export function mouseWindowApis(ctx: BridgeContext) {
     SetWindowLong: (hWnd: number, nIndex: number, dwNewLong: number) => mod.SetWindowLongA(hWnd, nIndex, dwNewLong),
     GetWindowLongW: (hWnd: number, nIndex: number) => mod.GetWindowLongA(hWnd, nIndex),
     SetWindowLongW: (hWnd: number, nIndex: number, dwNewLong: number) => mod.SetWindowLongA(hWnd, nIndex, dwNewLong),
-    MapWindowPoints: (_hWndFrom: number, _hWndTo: number, _lpPoints: number, _cPoints: number) => 0,
+    MapWindowPoints: (hWndFrom: number, hWndTo: number, lpPoints: number, cPoints: number) => {
+      if (!ctx.memory || !lpPoints || cPoints <= 0) return 0;
+      const fromWin = hWndFrom ? kernel.getWindow(hWndFrom) : undefined;
+      const toWin = hWndTo ? kernel.getWindow(hWndTo) : undefined;
+      const dx = (fromWin ? fromWin.x : 0) - (toWin ? toWin.x : 0);
+      const dy = (fromWin ? fromWin.y : 0) - (toWin ? toWin.y : 0);
+      const view = new DataView(ctx.memory.buffer);
+      for (let i = 0; i < cPoints; i++) {
+        const off = lpPoints + i * 8;
+        view.setInt32(off, view.getInt32(off, true) + dx, true);
+        view.setInt32(off + 4, view.getInt32(off + 4, true) + dy, true);
+      }
+      return ((dy & 0xffff) << 16) | (dx & 0xffff);
+    },
 
     MoveWindow: (
       hWnd: number,

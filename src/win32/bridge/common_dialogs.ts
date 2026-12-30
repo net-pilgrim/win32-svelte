@@ -1,5 +1,6 @@
 import type { BridgeContext } from "./context";
 import { kernel, vfs, GetWindowText } from "../kernel.svelte";
+import { PrinterHDC } from "../print";
 
 function readDoubleNullString(memory: WebAssembly.Memory, ptr: number, isWide: boolean): string {
   if (!ptr) return "";
@@ -193,6 +194,18 @@ function handleFileDialog(
 }
 
 export function commonDialogsApis(ctx: BridgeContext) {
+  const registeredMessages = new Map<string, number>();
+  let nextRegisteredMsg = 0xc000;
+  const profileStore = new Map<string, string>();
+  const registerMessage = (name: string): number => {
+    if (!name) return 0;
+    const existing = registeredMessages.get(name);
+    if (existing !== undefined) return existing;
+    if (nextRegisteredMsg > 0xffff) return 0;
+    const id = nextRegisteredMsg++;
+    registeredMessages.set(name, id);
+    return id;
+  };
   const mod: any = {
     CreateFontIndirectA: (lplf: number) => {
       const handle = ++ctx.nextGdiHandle;
@@ -261,8 +274,14 @@ export function commonDialogsApis(ctx: BridgeContext) {
     },
     GetWindowTextLength: (...args: any[]) => mod.GetWindowTextLengthA(...args),
 
-    RegisterWindowMessageA: (_lpString: number) => 0xc000,
-    RegisterWindowMessageW: (_lpString: number) => 0xc001,
+    RegisterWindowMessageA: (lpString: number) => {
+      if (!lpString || !ctx.memory) return 0;
+      return registerMessage(ctx.readCString(lpString));
+    },
+    RegisterWindowMessageW: (lpString: number) => {
+      if (!lpString || !ctx.memory) return 0;
+      return registerMessage(ctx.readWideString(lpString));
+    },
     RegisterWindowMessage: (...args: any[]) =>
       mod.RegisterWindowMessageA(...args),
 
@@ -309,7 +328,11 @@ export function commonDialogsApis(ctx: BridgeContext) {
       return 1;
     },
 
-    Sleep: (_dwMilliseconds: number) => {},
+    Sleep: (dwMilliseconds: number) => {
+      if (ctx.jspiEnabled && dwMilliseconds > 0) {
+        return new Promise<void>((resolve) => setTimeout(resolve, dwMilliseconds));
+      }
+    },
 
     GetFileSize: (hFile: number, lpFileSizeHigh: number) => {
       const file = ctx.openFileMap.get(hFile);
@@ -319,7 +342,26 @@ export function commonDialogsApis(ctx: BridgeContext) {
       }
       return size;
     },
-    IsTextUnicode: (_lpv: number, _iSize: number, _lpiResult: number) => 0,
+    IsTextUnicode: (lpv: number, iSize: number, lpiResult: number) => {
+      if (!ctx.memory || !lpv || iSize < 2) return 0;
+      const view = new DataView(ctx.memory.buffer);
+      const req = lpiResult ? view.getInt32(lpiResult, true) : 0xffff;
+      const bytes = new Uint8Array(ctx.memory.buffer, lpv, iSize);
+      let matched = 0;
+      if (bytes[0] === 0xff && bytes[1] === 0xfe) matched |= 0x0008; // IS_TEXT_UNICODE_SIGNATURE
+      if (bytes[0] === 0xfe && bytes[1] === 0xff) matched |= 0x0080; // IS_TEXT_UNICODE_REVERSE_SIGNATURE
+      let oddNulls = 0;
+      const pairs = iSize >> 1;
+      for (let i = 0; i < pairs; i++) {
+        if (bytes[i * 2 + 1] === 0 && bytes[i * 2] !== 0) oddNulls++;
+      }
+      if (oddNulls > 0 && oddNulls >= pairs * 0.7) {
+        matched |= 0x0001 | 0x1000; // IS_TEXT_UNICODE_ASCII16 | IS_TEXT_UNICODE_NULL_BYTES
+      }
+      const res = matched & req;
+      if (lpiResult) view.setInt32(lpiResult, res, true);
+      return res !== 0 ? 1 : 0;
+    },
 
     WideCharToMultiByte: (
       _CodePage: number,
@@ -572,12 +614,11 @@ export function commonDialogsApis(ctx: BridgeContext) {
       }
       if (ctx.memory && lppd) {
         const dv = new DataView(ctx.memory.buffer);
-        const hdc = ++ctx.nextHdcHandle;
+        const hdc = ctx.hdcMap.allocate(new PrinterHDC("Generic / Text Only"));
         dv.setUint32(lppd + 16, hdc, true);
       }
       return 1;
     },
-    StartDocW: (_hdcHandle: number, _lpdi: number) => 1,
 
     FormatMessageW: (
       _dwFlags: number,
@@ -594,8 +635,6 @@ export function commonDialogsApis(ctx: BridgeContext) {
       }
       return 0;
     },
-
-    FindFirstFileW: (_lpFileName: number, _lpFindFileData: number) => -1,
 
     WinHelpW: (_hWndMain: number, _lpszHelp: number, _uCommand: number, _dwData: number) => 1,
 
@@ -670,21 +709,50 @@ export function commonDialogsApis(ctx: BridgeContext) {
     },
 
     GetProfileStringA: (
-      _appPtr: number,
-      _keyPtr: number,
+      appPtr: number,
+      keyPtr: number,
       defPtr: number,
       retBufPtr: number,
       size: number
     ) => {
+      const app = appPtr && ctx.memory ? ctx.readCString(appPtr) : "";
+      const key = keyPtr && ctx.memory ? ctx.readCString(keyPtr) : "";
       const def = defPtr && ctx.memory ? ctx.readCString(defPtr) : "";
+      const storeKey = `${app.toLowerCase()}\0${key.toLowerCase()}`;
+      let val = profileStore.get(storeKey);
+      if (val === undefined && typeof localStorage !== "undefined") {
+        try {
+          const saved = localStorage.getItem(`win32_profile:${storeKey}`);
+          if (saved !== null) val = saved;
+        } catch {}
+      }
+      const out = val ?? def;
       if (retBufPtr && ctx.memory && size > 0) {
-        ctx.writeCString(retBufPtr, def, size);
-        return Math.min(def.length, size - 1);
+        ctx.writeCString(retBufPtr, out, size);
+        return Math.min(out.length, size - 1);
       }
       return 0;
     },
 
-    WriteProfileStringA: (_appPtr: number, _keyPtr: number, _strPtr: number) => 1,
+    WriteProfileStringA: (appPtr: number, keyPtr: number, strPtr: number) => {
+      if (!appPtr || !ctx.memory) return 0;
+      const app = ctx.readCString(appPtr);
+      const key = keyPtr ? ctx.readCString(keyPtr) : "";
+      const storeKey = `${app.toLowerCase()}\0${key.toLowerCase()}`;
+      if (!strPtr) {
+        profileStore.delete(storeKey);
+        if (typeof localStorage !== "undefined") {
+          try { localStorage.removeItem(`win32_profile:${storeKey}`); } catch {}
+        }
+        return 1;
+      }
+      const val = ctx.readCString(strPtr);
+      profileStore.set(storeKey, val);
+      if (typeof localStorage !== "undefined") {
+        try { localStorage.setItem(`win32_profile:${storeKey}`, val); } catch {}
+      }
+      return 1;
+    },
 
     SetMenuItemInfoA: (
       hMenu: number,

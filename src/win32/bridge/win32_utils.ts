@@ -1,5 +1,6 @@
 import type { BridgeContext } from "./context";
-import { DefWindowProc } from "../kernel.svelte";
+import { kernel, DefWindowProc } from "../kernel.svelte";
+import type { WndProc } from "../types";
 
 function formatVa(ctx: BridgeContext, fmtPtr: number, vaPtr: number, wide: boolean): string {
   if (!ctx.memory || !fmtPtr) return "";
@@ -87,6 +88,7 @@ function formatVa(ctx: BridgeContext, fmtPtr: number, vaPtr: number, wide: boole
 }
 
 export function win32UtilsApis(ctx: BridgeContext): Record<string, any> {
+  const subclassPrevStack: WndProc[] = [];
   return {
     GetModuleHandleA: (_lpModuleName: number) => ctx.hInstance || 1,
     GetModuleHandleW: (_lpModuleName: number) => ctx.hInstance || 1,
@@ -322,11 +324,59 @@ export function win32UtilsApis(ctx: BridgeContext): Record<string, any> {
       return 0;
     },
 
-    DragAcceptFiles: (_hWnd: number, _fAccept: number) => {},
-    DragQueryFileW: (_hDrop: number, _iFile: number, _lpszFile: number, _cch: number) => 0,
-    DragFinish: (_hDrop: number) => {},
-    SetWindowSubclass: (_hWnd: number, _pfn: number, _uId: number, _dwRefData: number) => 1,
-    DefSubclassProc: (hWnd: number, uMsg: number, wParam: number, lParam: number) =>
-      DefWindowProc(hWnd, uMsg, wParam, lParam),
+    DragAcceptFiles: (hWnd: number, fAccept: number) => {
+      kernel.DragAcceptFiles(hWnd, fAccept !== 0);
+    },
+    DragQueryFileW: (hDrop: number, iFile: number, lpszFile: number, cch: number) => {
+      const drop = ctx.dropMap.get(hDrop);
+      if (!drop || !Array.isArray(drop.files)) return 0;
+      if ((iFile >>> 0) === 0xffffffff) return drop.files.length;
+      const entry = drop.files[iFile];
+      if (!entry) return 0;
+      const name = typeof entry === "string" ? entry : (entry.name ?? "");
+      if (!lpszFile || cch === 0) return name.length;
+      if (!ctx.memory) return 0;
+      ctx.writeWideString(lpszFile, name, cch);
+      return Math.min(name.length, cch - 1);
+    },
+    DragFinish: (hDrop: number) => {
+      ctx.dropMap.delete(hDrop);
+    },
+    SetWindowSubclass: (hWnd: number, pfn: number, uId: number, dwRefData: number) => {
+      const win = kernel.getWindow(hWnd);
+      if (!win || !pfn) return 0;
+      const list = ctx.subclasses.get(hWnd) ?? [];
+      const existing = list.find((s) => s.pfn === pfn && s.uId === uId);
+      if (existing) {
+        existing.dwRefData = dwRefData;
+        return 1;
+      }
+      const prevWndProc = win.wndProc;
+      const record = { pfn, uId, dwRefData, prevWndProc };
+      list.push(record);
+      ctx.subclasses.set(hWnd, list);
+      win.wndProc = (hwnd, uMsg, wParam, lParam) => {
+        subclassPrevStack.push(prevWndProc);
+        try {
+          return ctx.invokeWasmCallback(
+            pfn,
+            hwnd,
+            uMsg,
+            typeof wParam === "number" ? wParam : 0,
+            typeof lParam === "number" ? lParam : 0,
+            uId,
+            record.dwRefData
+          );
+        } finally {
+          subclassPrevStack.pop();
+        }
+      };
+      return 1;
+    },
+    DefSubclassProc: (hWnd: number, uMsg: number, wParam: number, lParam: number) => {
+      const prev = subclassPrevStack[subclassPrevStack.length - 1];
+      if (prev) return prev(hWnd, uMsg, wParam, lParam);
+      return DefWindowProc(hWnd, uMsg, wParam, lParam);
+    },
   };
 }

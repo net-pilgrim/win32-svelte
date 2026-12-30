@@ -1,12 +1,26 @@
 import type { BridgeContext } from "./context";
 import { kernel } from "../kernel.svelte";
-import { HDC } from "../gdi";
+import {
+  PrinterHDC,
+  StartDoc as spoolStartDoc,
+  StartPage as spoolStartPage,
+  EndPage as spoolEndPage,
+  EndDoc as spoolEndDoc,
+  AbortDoc as spoolAbortDoc,
+  TriggerBrowserPrint,
+} from "../print";
 
 export function printingApis(ctx: BridgeContext) {
   const print: any = {
     GetVersion: () => 0xc0000004, // Windows 98 (bit 31 set)
-    EnableWindow: (_hWnd: number, _bEnable: number) => 1,
-    GetMenuItemCount: (_hMenu: number) => 1,
+    EnableWindow: (hWnd: number, bEnable: number) => {
+      const win = kernel.getWindow(hWnd);
+      if (!win) return 0;
+      const wasDisabled = !win.enabled;
+      kernel.EnableWindow(hWnd, bEnable !== 0);
+      return wasDisabled ? 1 : 0;
+    },
+    GetMenuItemCount: (hMenu: number) => kernel.GetMenuItemCount(hMenu),
     GetMenuStringA: (
       _hMenu: number,
       _uIDItem: number,
@@ -89,9 +103,7 @@ export function printingApis(ctx: BridgeContext) {
       const hwndOwner = dv.getUint32(lppd + 4, true);
       const flags = dv.getUint32(lppd + 20, true);
       if ((flags & 0x00000100 /* PD_RETURNDC */) || (flags & 0x00000200 /* PD_RETURNIC */)) {
-        const canvas = typeof document !== "undefined" ? document.createElement("canvas") : ({} as any);
-        const cctx = canvas.getContext ? canvas.getContext("2d") : null;
-        const hdc = new HDC(0 as any, canvas, cctx as any);
+        const hdc = new PrinterHDC("Generic / Text Only");
         const printerHdc = ctx.hdcMap.allocate(hdc);
         dv.setUint32(lppd + 16, printerHdc, true);
       }
@@ -107,13 +119,56 @@ export function printingApis(ctx: BridgeContext) {
     },
     PrintDlg: (...args: any[]) => print.PrintDlgA(...args),
 
-    StartDocA: (_hdcHandle: number, _lpdi: number) => 1,
+    StartDocA: (hdcHandle: number, lpdi: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      if (!(hdc instanceof PrinterHDC)) return 1;
+      let docName = "Document";
+      if (lpdi && ctx.memory) {
+        const namePtr = new DataView(ctx.memory.buffer).getUint32(lpdi + 4, true);
+        if (namePtr) docName = ctx.readCString(namePtr) || docName;
+      }
+      return spoolStartDoc(hdc, { lpszDocName: docName });
+    },
+    StartDocW: (hdcHandle: number, lpdi: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      if (!(hdc instanceof PrinterHDC)) return 1;
+      let docName = "Document";
+      if (lpdi && ctx.memory) {
+        const namePtr = new DataView(ctx.memory.buffer).getUint32(lpdi + 4, true);
+        if (namePtr) docName = ctx.readWideString(namePtr) || docName;
+      }
+      return spoolStartDoc(hdc, { lpszDocName: docName });
+    },
     StartDoc: (...args: any[]) => print.StartDocA(...args),
 
-    StartPage: (_hdcHandle: number) => 1,
-    EndPage: (_hdcHandle: number) => 1,
-    EndDoc: (_hdcHandle: number) => 1,
-    AbortDoc: (_hdcHandle: number) => 1,
+    StartPage: (hdcHandle: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      return hdc instanceof PrinterHDC ? (spoolStartPage(hdc) ? 1 : -1) : 1;
+    },
+    EndPage: (hdcHandle: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      return hdc instanceof PrinterHDC ? (spoolEndPage(hdc) ? 1 : -1) : 1;
+    },
+    EndDoc: (hdcHandle: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      if (!(hdc instanceof PrinterHDC)) return 1;
+      const pages = hdc.pages.map((p) => p.canvas);
+      const ok = spoolEndDoc(hdc);
+      if (
+        ok &&
+        pages.length > 0 &&
+        typeof document !== "undefined" &&
+        typeof window !== "undefined" &&
+        typeof window.print === "function"
+      ) {
+        TriggerBrowserPrint(pages).catch(() => {});
+      }
+      return ok ? 1 : -1;
+    },
+    AbortDoc: (hdcHandle: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      return hdc instanceof PrinterHDC ? (spoolAbortDoc(hdc) ? 1 : -1) : 1;
+    },
     SetAbortProc: (_hdcHandle: number, _lpAbortProc: number) => 1,
   };
   return print;

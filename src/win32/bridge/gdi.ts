@@ -22,6 +22,20 @@ import { renderDibToCanvas } from "./dib_utils";
 import { getSysColor } from "./timers_display";
 
 export function gdiApis(ctx: BridgeContext) {
+  const scrollBars = new Map<
+    string,
+    { nMin: number; nMax: number; nPage: number; nPos: number; nTrackPos: number }
+  >();
+  const getScrollState = (hWnd: number, nBar: number) => {
+    const key = `${hWnd}:${nBar}`;
+    let state = scrollBars.get(key);
+    if (!state) {
+      state = { nMin: 0, nMax: 100, nPage: 0, nPos: 0, nTrackPos: 0 };
+      scrollBars.set(key, state);
+    }
+    return state;
+  };
+
   const mod: any = {
     // --- GDI APIs ---
     GetDC: (hWnd: number) => {
@@ -117,33 +131,78 @@ export function gdiApis(ctx: BridgeContext) {
       return 1;
     },
 
-    SetScrollInfo: (_hwnd: number, _nBar: number, lpsi: number, _redraw: number) => {
+    SetScrollInfo: (hwnd: number, nBar: number, lpsi: number, _redraw: number) => {
       if (!ctx.memory || !lpsi) return 0;
       const view = new DataView(ctx.memory.buffer);
-      return view.getInt32(lpsi + 20, true); // nPos
+      const fMask = view.getUint32(lpsi + 4, true);
+      const state = getScrollState(hwnd, nBar);
+      if (fMask & 0x0001 /* SIF_RANGE */) {
+        state.nMin = view.getInt32(lpsi + 8, true);
+        state.nMax = view.getInt32(lpsi + 12, true);
+      }
+      if (fMask & 0x0002 /* SIF_PAGE */) {
+        state.nPage = view.getUint32(lpsi + 16, true);
+      }
+      if (fMask & 0x0004 /* SIF_POS */) {
+        state.nPos = view.getInt32(lpsi + 20, true);
+      }
+      if (fMask & 0x0010 /* SIF_TRACKPOS */) {
+        state.nTrackPos = view.getInt32(lpsi + 24, true);
+      }
+      if (state.nMin <= state.nMax) {
+        state.nPos = Math.max(state.nMin, Math.min(state.nMax, state.nPos));
+      }
+      return state.nPos;
     },
 
-    GetScrollInfo: (_hwnd: number, _nBar: number, _lpsi: number) => {
+    GetScrollInfo: (hwnd: number, nBar: number, lpsi: number) => {
+      if (!ctx.memory || !lpsi) return 0;
+      const view = new DataView(ctx.memory.buffer);
+      const fMask = view.getUint32(lpsi + 4, true);
+      const state = getScrollState(hwnd, nBar);
+      if (fMask & 0x0001 /* SIF_RANGE */) {
+        view.setInt32(lpsi + 8, state.nMin, true);
+        view.setInt32(lpsi + 12, state.nMax, true);
+      }
+      if (fMask & 0x0002 /* SIF_PAGE */) {
+        view.setUint32(lpsi + 16, state.nPage, true);
+      }
+      if (fMask & 0x0004 /* SIF_POS */) {
+        view.setInt32(lpsi + 20, state.nPos, true);
+      }
+      if (fMask & 0x0010 /* SIF_TRACKPOS */) {
+        view.setInt32(lpsi + 24, state.nTrackPos, true);
+      }
       return 1;
     },
 
-    SetScrollPos: (_hWnd: number, _nBar: number, nPos: number, _bRedraw: number) => {
-      return nPos;
+    SetScrollPos: (hWnd: number, nBar: number, nPos: number, _bRedraw: number) => {
+      const state = getScrollState(hWnd, nBar);
+      const prev = state.nPos;
+      state.nPos = state.nMin <= state.nMax ? Math.max(state.nMin, Math.min(state.nMax, nPos)) : nPos;
+      return prev;
     },
 
-    GetScrollPos: (_hWnd: number, _nBar: number) => {
-      return 0;
+    GetScrollPos: (hWnd: number, nBar: number) => {
+      return getScrollState(hWnd, nBar).nPos;
     },
 
-    SetScrollRange: (_hWnd: number, _nBar: number, _nMinPos: number, _nMaxPos: number, _bRedraw: number) => {
+    SetScrollRange: (hWnd: number, nBar: number, nMinPos: number, nMaxPos: number, _bRedraw: number) => {
+      const state = getScrollState(hWnd, nBar);
+      state.nMin = nMinPos;
+      state.nMax = nMaxPos;
+      if (state.nMin <= state.nMax) {
+        state.nPos = Math.max(state.nMin, Math.min(state.nMax, state.nPos));
+      }
       return 1;
     },
 
-    GetScrollRange: (_hWnd: number, _nBar: number, lpMinPos: number, lpMaxPos: number) => {
+    GetScrollRange: (hWnd: number, nBar: number, lpMinPos: number, lpMaxPos: number) => {
+      const state = getScrollState(hWnd, nBar);
       if (ctx.memory) {
         const view = new DataView(ctx.memory.buffer);
-        if (lpMinPos) view.setInt32(lpMinPos, 0, true);
-        if (lpMaxPos) view.setInt32(lpMaxPos, 100, true);
+        if (lpMinPos) view.setInt32(lpMinPos, state.nMin, true);
+        if (lpMaxPos) view.setInt32(lpMaxPos, state.nMax, true);
       }
       return 1;
     },
@@ -258,8 +317,16 @@ export function gdiApis(ctx: BridgeContext) {
       }
     },
 
-    SetMapMode: (_hdcHandle: number, _iMode: number) => 1,
-    GetMapMode: (_hdcHandle: number) => 1,
+    SetMapMode: (hdcHandle: number, iMode: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      const prev = (hdc as any)?.mapMode ?? 1;
+      if (hdc) (hdc as any).mapMode = iMode;
+      return prev;
+    },
+    GetMapMode: (hdcHandle: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      return (hdc as any)?.mapMode ?? 1;
+    },
     SetWindowExtEx: (hdcHandle: number, x: number, y: number, lpsz: number) => {
       const hdc = ctx.hdcMap.get(hdcHandle);
       if (hdc) {
@@ -655,7 +722,25 @@ export function gdiApis(ctx: BridgeContext) {
       }
       return 0;
     },
-    SetWindowRgn: (_hWnd: number, _hRgn: number, _bRedraw: number) => 1,
+    SetWindowRgn: (hWnd: number, hRgn: number, bRedraw: number) => {
+      const win = kernel.getWindow(hWnd);
+      if (!win) return 0;
+      if (hRgn === 0) {
+        delete win.customProps.clipPath;
+      } else {
+        const rgn = ctx.gdiMap.get(hRgn);
+        if (!rgn || rgn.type !== "region") return 0;
+        if (rgn.rgnType === "ellipse") {
+          const rx = Math.max(0, (rgn.x2 - rgn.x1) / 2);
+          const ry = Math.max(0, (rgn.y2 - rgn.y1) / 2);
+          win.customProps.clipPath = `ellipse(${rx}px ${ry}px at ${rgn.x1 + rx}px ${rgn.y1 + ry}px)`;
+        } else {
+          win.customProps.clipPath = `polygon(${rgn.x1}px ${rgn.y1}px, ${rgn.x2}px ${rgn.y1}px, ${rgn.x2}px ${rgn.y2}px, ${rgn.x1}px ${rgn.y2}px)`;
+        }
+      }
+      if (bRedraw) InvalidateRect(hWnd, null, true);
+      return 1;
+    },
 
     SaveDC: (hdcHandle: number) => {
       const hdc = ctx.hdcMap.get(hdcHandle);

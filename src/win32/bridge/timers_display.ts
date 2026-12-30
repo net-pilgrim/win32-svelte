@@ -1,5 +1,6 @@
 import type { BridgeContext } from "./context";
 import { HDC } from "../gdi";
+import { PrinterHDC } from "../print";
 
 export function getSysColor(nIndex: number): number {
   switch (nIndex) {
@@ -75,15 +76,20 @@ export function timersDisplayApis(ctx: BridgeContext) {
     GetLocaleInfo: (_Locale: number, LCType: number, lpLCData: number, cchData: number) =>
       mod.GetLocaleInfoA(_Locale, LCType, lpLCData, cchData),
 
-    CreateDCA: () => {
+    CreateDCA: (lpszDriver: number = 0, lpszDevice: number = 0) => {
+      const driver = lpszDriver && ctx.memory ? ctx.readCString(lpszDriver).toUpperCase() : "";
+      if (driver === "WINSPOOL" || driver === "WINSPOOL.DRV" || driver.includes("PRINT")) {
+        const device = lpszDevice && ctx.memory ? ctx.readCString(lpszDevice) : "Generic / Text Only";
+        return ctx.hdcMap.allocate(new PrinterHDC(device));
+      }
       const canvas = typeof document !== "undefined" ? document.createElement("canvas") : ({} as any);
       const canvasCtx = canvas.getContext ? canvas.getContext("2d") : null;
       const hdc = new HDC(0 as any, canvas, canvasCtx as any);
       return ctx.hdcMap.allocate(hdc);
     },
-    CreateDC: () => mod.CreateDCA(),
-    CreateICA: () => mod.CreateDCA(),
-    CreateIC: () => mod.CreateICA(),
+    CreateDC: (...args: any[]) => mod.CreateDCA(...args),
+    CreateICA: (...args: any[]) => mod.CreateDCA(...args),
+    CreateIC: (...args: any[]) => mod.CreateICA(...args),
 
     DeleteDC: (hdcHandle: number) => {
       ctx.hdcMap.delete(hdcHandle);
@@ -119,7 +125,19 @@ export function timersDisplayApis(ctx: BridgeContext) {
       }
       return 1;
     },
-    OffsetViewportOrgEx: (_hdcHandle: number, _dx: number, _dy: number, _lppt: number) => 1,
+    OffsetViewportOrgEx: (hdcHandle: number, dx: number, dy: number, lppt: number) => {
+      const hdc = ctx.hdcMap.get(hdcHandle);
+      if (hdc) {
+        if (ctx.memory && lppt) {
+          const dv = new DataView(ctx.memory.buffer);
+          dv.setInt32(lppt + 0, (hdc as any).viewportOrgX || 0, true);
+          dv.setInt32(lppt + 4, (hdc as any).viewportOrgY || 0, true);
+        }
+        (hdc as any).viewportOrgX = ((hdc as any).viewportOrgX || 0) + dx;
+        (hdc as any).viewportOrgY = ((hdc as any).viewportOrgY || 0) + dy;
+      }
+      return 1;
+    },
   };
   return mod;
 }
