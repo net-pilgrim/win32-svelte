@@ -241,6 +241,16 @@ export class Win32Kernel {
       (resolvedInstance ? this.moduleBundles.get(resolvedInstance) : undefined) ??
       parentWin?.resourceBundle;
 
+    // Keep newly opened top-level windows reachable on narrow mobile viewports
+    let initialX = x;
+    let initialY = y;
+    if (actualParent === null && typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth < 768) {
+      const maxX = Math.max(4, window.innerWidth - Math.min(width, window.innerWidth - 8));
+      const maxY = Math.max(4, (window.innerHeight - 36) - Math.min(height, window.innerHeight - 44));
+      initialX = Math.max(4, Math.min(initialX, maxX));
+      initialY = Math.max(4, Math.min(initialY, maxY));
+    }
+
     const record: WindowRecord = {
       hwnd,
       parentHwnd: actualParent,
@@ -250,8 +260,8 @@ export class Win32Kernel {
       className,
       wndProc: wndProc ?? classDef.lpfnWndProc,
       title,
-      x,
-      y,
+      x: initialX,
+      y: initialY,
       width,
       height,
       style,

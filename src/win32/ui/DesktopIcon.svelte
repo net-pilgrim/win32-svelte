@@ -29,23 +29,33 @@
 
   let isDragging = $state(false);
   let isDragOver = $state(false);
+  let activePointerId: number | null = null;
+  let dragStart = { x: 0, y: 0 };
   let dragOffset = { x: 0, y: 0 };
   let hasMoved = false;
+  let lastTapAt = 0;
+  let lastLaunchedAt = 0;
 
   function onPointerDown(e: PointerEvent) {
+    if (!e.isPrimary || e.button !== 0) return;
     e.stopPropagation();
     onSelect();
     isDragging = true;
+    activePointerId = e.pointerId;
     hasMoved = false;
+    dragStart = { x: e.clientX, y: e.clientY };
     dragOffset = {
       x: e.clientX - x,
       y: e.clientY - y,
     };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {}
   }
 
   function onPointerMove(e: PointerEvent) {
-    if (!isDragging) return;
+    if (!isDragging || e.pointerId !== activePointerId) return;
+    if (!hasMoved && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) < 6) return;
     hasMoved = true;
     const newX = Math.max(0, e.clientX - dragOffset.x);
     const newY = Math.max(0, e.clientY - dragOffset.y);
@@ -53,16 +63,31 @@
   }
 
   function onPointerUp(e: PointerEvent) {
-    if (isDragging) {
-      isDragging = false;
-      try {
-        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-      } catch {}
+    if (!isDragging || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+    const wasTap = !hasMoved && e.type === "pointerup";
+    isDragging = false;
+    activePointerId = null;
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {}
+
+    // Support reliable double-tap launch on touch where native dblclick is often suppressed
+    if (wasTap && e.pointerType === "touch") {
+      const now = Date.now();
+      if (now - lastTapAt < 400) {
+        lastTapAt = 0;
+        lastLaunchedAt = now;
+        audio.playClick();
+        onLaunch();
+      } else {
+        lastTapAt = now;
+      }
     }
   }
 
   function onDblClick(e: MouseEvent) {
     e.stopPropagation();
+    if (Date.now() - lastLaunchedAt < 500) return;
     audio.playClick();
     onLaunch();
   }
@@ -114,6 +139,8 @@
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
+  onpointercancel={onPointerUp}
+  onlostpointercapture={onPointerUp}
   ondblclick={onDblClick}
   ondragover={onDragOver}
   ondragleave={onDragLeave}
@@ -132,6 +159,7 @@
     align-items: center;
     cursor: default;
     user-select: none;
+    touch-action: none;
     padding: 4px;
     box-sizing: border-box;
     z-index: 5;

@@ -120,8 +120,19 @@
     });
   });
 
+  function getCanvasCoords(e: PointerEvent | MouseEvent) {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    return {
+      x: Math.round(e.clientX - rect.left),
+      y: Math.round(e.clientY - rect.top),
+    };
+  }
+
   function onCanvasPointerDown(e: PointerEvent) {
     onFocusWindow();
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {}
     let msg = WM_LBUTTONDOWN;
     let wParam = 0;
     if (e.button === 2) {
@@ -137,7 +148,8 @@
     if (e.shiftKey) wParam |= MK_SHIFT;
     if (e.ctrlKey) wParam |= MK_CONTROL;
 
-    SendMessage(win.hwnd, msg, wParam, MAKELPARAM(Math.round(e.offsetX), Math.round(e.offsetY)));
+    const pt = getCanvasCoords(e);
+    SendMessage(win.hwnd, msg, wParam, MAKELPARAM(pt.x, pt.y));
   }
 
   function onCanvasPointerMove(e: PointerEvent) {
@@ -148,15 +160,19 @@
     if (e.shiftKey) wParam |= MK_SHIFT;
     if (e.ctrlKey) wParam |= MK_CONTROL;
 
+    const pt = getCanvasCoords(e);
     SendMessage(
       win.hwnd,
       WM_MOUSEMOVE,
       wParam,
-      MAKELPARAM(Math.round(e.offsetX), Math.round(e.offsetY))
+      MAKELPARAM(pt.x, pt.y)
     );
   }
 
   function onCanvasPointerUp(e: PointerEvent) {
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {}
     let msg = WM_LBUTTONUP;
     let wParam = 0;
     if (e.button === 2) {
@@ -172,7 +188,8 @@
     if (e.buttons & 2) wParam |= MK_RBUTTON;
     if (e.buttons & 4) wParam |= MK_MBUTTON;
 
-    SendMessage(win.hwnd, msg, wParam, MAKELPARAM(Math.round(e.offsetX), Math.round(e.offsetY)));
+    const pt = getCanvasCoords(e);
+    SendMessage(win.hwnd, msg, wParam, MAKELPARAM(pt.x, pt.y));
   }
 
   function onCanvasDblClick(e: MouseEvent) {
@@ -187,7 +204,8 @@
     }
     if (e.shiftKey) wParam |= MK_SHIFT;
     if (e.ctrlKey) wParam |= MK_CONTROL;
-    SendMessage(win.hwnd, msg, wParam, MAKELPARAM(Math.round(e.offsetX), Math.round(e.offsetY)));
+    const pt = getCanvasCoords(e);
+    SendMessage(win.hwnd, msg, wParam, MAKELPARAM(pt.x, pt.y));
   }
 
   const CODE_TO_SCANCODE: Record<string, number> = {
@@ -292,10 +310,12 @@
 
   // Dragging state
   let isDragging = $state(false);
+  let dragPointerId: number | null = null;
   let dragOffset = { x: 0, y: 0 };
 
   // Resizing state
   let isResizing = $state(false);
+  let resizePointerId: number | null = null;
   let resizeStart = { x: 0, y: 0, width: 0, height: 0 };
 
   function onFocusWindow(e?: PointerEvent) {
@@ -333,28 +353,45 @@
   }
 
   function onTitleBarPointerDown(e: PointerEvent) {
-    if (win.maximized) return;
+    if (win.maximized || !e.isPrimary || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest(".title-bar-controls")) return;
     onFocusWindow();
     isDragging = true;
+    dragPointerId = e.pointerId;
     dragOffset = {
       x: e.clientX - win.x,
       y: e.clientY - win.y,
     };
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {}
   }
 
   function onTitleBarPointerMove(e: PointerEvent) {
-    if (!isDragging) return;
-    const newX = Math.max(0, e.clientX - dragOffset.x);
-    const newY = Math.max(0, e.clientY - dragOffset.y);
+    if (!isDragging || e.pointerId !== dragPointerId) return;
+    const rawX = e.clientX - dragOffset.x;
+    const rawY = e.clientY - dragOffset.y;
+    const viewW = isMdiChild
+      ? (kernel.getWindow(win.parentHwnd ?? 0)?.width ?? 600)
+      : (typeof window !== "undefined" ? window.innerWidth : 1024);
+    const viewH = isMdiChild
+      ? (kernel.getWindow(win.parentHwnd ?? 0)?.height ?? 400)
+      : (typeof window !== "undefined" ? window.innerHeight - 30 : 738);
+    // Allow sliding wide windows past the left edge on small screens while keeping the title bar grabbable
+    const minX = isMdiChild ? 0 : Math.min(0, -(win.width - 64));
+    const maxX = Math.max(0, viewW - 64);
+    const maxY = Math.max(0, viewH - 28);
+    const newX = Math.max(minX, Math.min(maxX, rawX));
+    const newY = Math.max(0, Math.min(maxY, rawY));
     MoveWindow(win.hwnd, newX, newY, win.width, win.height);
   }
 
   function onTitleBarPointerUp(e: PointerEvent) {
-    if (isDragging) {
+    if (isDragging && (dragPointerId === null || e.pointerId === dragPointerId)) {
       isDragging = false;
+      dragPointerId = null;
       try {
-        (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
       } catch {}
     }
   }
@@ -362,20 +399,23 @@
   // Resizing
   function onResizePointerDown(e: PointerEvent) {
     e.stopPropagation();
-    if (win.maximized) return;
+    if (win.maximized || !e.isPrimary || e.button !== 0) return;
     onFocusWindow();
     isResizing = true;
+    resizePointerId = e.pointerId;
     resizeStart = {
       x: e.clientX,
       y: e.clientY,
       width: win.width,
       height: win.height,
     };
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {}
   }
 
   function onResizePointerMove(e: PointerEvent) {
-    if (!isResizing) return;
+    if (!isResizing || e.pointerId !== resizePointerId) return;
     const deltaX = e.clientX - resizeStart.x;
     const deltaY = e.clientY - resizeStart.y;
     const newWidth = Math.max(160, resizeStart.width + deltaX);
@@ -384,10 +424,11 @@
   }
 
   function onResizePointerUp(e: PointerEvent) {
-    if (isResizing) {
+    if (isResizing && (resizePointerId === null || e.pointerId === resizePointerId)) {
       isResizing = false;
+      resizePointerId = null;
       try {
-        (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
       } catch {}
     }
   }
@@ -486,9 +527,7 @@
   <div
     class="window win32-window {kernel.theme !== 'classic' ? `theme-${kernel.theme}` : ''} {isActive ? 'active' : 'inactive'} {win.maximized ? 'maximized' : ''} {isMdiChild ? 'is-mdi-child' : ''} {isDragOver ? 'drop-target-active' : ''}"
     style={win.maximized
-      ? (isMdiChild
-          ? `left: 0; top: 0; width: 100%; height: 100%; z-index: ${win.zIndex};`
-          : `left: 0; top: 0; width: 100vw; height: calc(100vh - 30px); z-index: ${win.zIndex};`)
+      ? `left: 0; top: 0; width: 100%; height: 100%; z-index: ${win.zIndex};`
       : `left: ${win.x}px; top: ${win.y}px; width: ${win.width}px; height: ${win.height}px; z-index: ${win.zIndex};`}
     style:pointer-events={win.enabled ? "auto" : "none"}
     style:clip-path={win.customProps?.clipPath || undefined}
@@ -546,6 +585,7 @@
           onpointerdown={onCanvasPointerDown}
           onpointermove={onCanvasPointerMove}
           onpointerup={onCanvasPointerUp}
+          onpointercancel={onCanvasPointerUp}
           ondblclick={onCanvasDblClick}
           oncontextmenu={(e) => e.preventDefault()}
         ></canvas>
@@ -622,6 +662,7 @@
   .title-bar {
     cursor: default;
     user-select: none;
+    touch-action: none;
   }
 
   .client-area {
@@ -643,6 +684,7 @@
     height: 100%;
     background: #ffffff;
     cursor: default;
+    touch-action: none;
   }
 
   .inactive .title-bar,
@@ -662,7 +704,29 @@
     width: 14px;
     height: 14px;
     cursor: se-resize;
+    touch-action: none;
     z-index: 99;
+  }
+
+  @media (pointer: coarse) {
+    .title-bar {
+      min-height: 32px;
+      padding: 4px 6px;
+    }
+
+    .title-bar-controls {
+      gap: 4px;
+    }
+
+    .title-bar-controls button {
+      min-width: 26px;
+      min-height: 24px;
+    }
+
+    .resize-handle {
+      width: 28px;
+      height: 28px;
+    }
   }
 
   .drop-target-active {

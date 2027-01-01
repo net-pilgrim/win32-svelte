@@ -753,4 +753,26 @@
     font-family: inherit;
     -webkit-font-smoothing: antialiased;
   }
+
+  @media (max-width: 640px) {
+    .quick-launch,
+    .quick-launch + .taskbar-divider {
+      display: none;
+    }
+
+    .theme-btn {
+      display: none;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .taskbar {
+      height: 36px;
+    }
+
+    .start-button,
+    .taskbar-item {
+      height: 28px;
+    }
+  }
 </style>
