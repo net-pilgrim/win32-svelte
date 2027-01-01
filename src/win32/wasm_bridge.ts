@@ -100,6 +100,7 @@ export class Win32WasmRuntime implements BridgeContext {
   public comObjectMap = new HandleTable<any>(HANDLE_BASE.COM_OBJECT);
   public get nextComHandle(): number { return this.comObjectMap.nextHandle; }
   public set nextComHandle(val: number) { this.comObjectMap.nextHandle = val; }
+  private comIUnknownVtblPtr = 0;
 
   public get heapBumpPtr(): number { return this.mem.heapBumpPtr; }
   public set heapBumpPtr(val: number) { this.mem.heapBumpPtr = val; }
@@ -481,67 +482,90 @@ export class Win32WasmRuntime implements BridgeContext {
     console.warn(`[WASM STUB] ${api}(${args.join(", ")})`);
   }
 
+  private wrapJsAsWasmFunc(paramCount: number, fn: Function): Function {
+    // Minimal Wasm module importing (e.f: (i32 * paramCount) -> i32) and re-exporting it for WebAssembly.Table.set
+    const bytes = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x01, 5 + paramCount, 0x01, 0x60, paramCount, ...Array(paramCount).fill(0x7f), 0x01, 0x7f,
+      0x02, 0x07, 0x01, 0x01, 0x65, 0x01, 0x66, 0x00, 0x00,
+      0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00,
+    ]);
+    return new WebAssembly.Instance(new WebAssembly.Module(bytes), { e: { f: fn as any } }).exports.f as Function;
+  }
+
   public allocateWasmComProxy(instance: any): number {
     if (!this.memory || !this.table) return 0;
     const handle = ++this.nextComHandle;
     this.comObjectMap.set(handle, instance);
 
-    const baseTableIdx = this.table.length;
-    this.table.grow(3);
+    if (!this.comIUnknownVtblPtr) {
+      const baseTableIdx = this.table.length;
+      this.table.grow(3);
 
-    // Slot 0: QueryInterface(This, riid, ppvObject)
-    this.table.set(baseTableIdx, (thisPtr: number, riidPtr: number, ppvObjectPtr: number) => {
-      if (!this.memory || !ppvObjectPtr) return E_POINTER;
-      const view = new DataView(this.memory.buffer);
-      const h = view.getUint32(thisPtr + 4, true);
-      const target = this.comObjectMap.get(h);
-      if (!target) return E_POINTER;
+      // Slot 0: QueryInterface(This, riid, ppvObject)
+      this.table.set(
+        baseTableIdx,
+        this.wrapJsAsWasmFunc(3, (thisPtr: number, riidPtr: number, ppvObjectPtr: number) => {
+          if (!this.memory || !ppvObjectPtr) return E_POINTER;
+          const view = new DataView(this.memory.buffer);
+          const h = view.getUint32(thisPtr + 4, true);
+          const target = this.comObjectMap.get(h);
+          if (!target) return E_POINTER;
 
-      const riidStr = this.readGuidFromMemory(riidPtr);
-      const qiRes = target.QueryInterface(riidStr);
-      if (qiRes.hr === S_OK && qiRes.ppv) {
-        const newProxyPtr = this.allocateWasmComProxy(qiRes.ppv);
-        view.setUint32(ppvObjectPtr, newProxyPtr, true);
-        return S_OK;
-      }
-      view.setUint32(ppvObjectPtr, 0, true);
-      return E_NOINTERFACE;
-    });
+          const riidStr = this.readGuidFromMemory(riidPtr);
+          const qiRes = target.QueryInterface(riidStr);
+          if (qiRes.hr === S_OK && qiRes.ppv) {
+            const newProxyPtr = this.allocateWasmComProxy(qiRes.ppv);
+            new DataView(this.memory.buffer).setUint32(ppvObjectPtr, newProxyPtr, true);
+            return S_OK;
+          }
+          new DataView(this.memory.buffer).setUint32(ppvObjectPtr, 0, true);
+          return E_NOINTERFACE;
+        })
+      );
 
-    // Slot 1: AddRef(This)
-    this.table.set(baseTableIdx + 1, (thisPtr: number) => {
-      if (!this.memory) return 0;
-      const view = new DataView(this.memory.buffer);
-      const h = view.getUint32(thisPtr + 4, true);
-      const target = this.comObjectMap.get(h);
-      if (!target) return 0;
-      return typeof target.AddRef === "function" ? target.AddRef() : 1;
-    });
+      // Slot 1: AddRef(This)
+      this.table.set(
+        baseTableIdx + 1,
+        this.wrapJsAsWasmFunc(1, (thisPtr: number) => {
+          if (!this.memory) return 0;
+          const view = new DataView(this.memory.buffer);
+          const h = view.getUint32(thisPtr + 4, true);
+          const target = this.comObjectMap.get(h);
+          if (!target) return 0;
+          return typeof target.AddRef === "function" ? target.AddRef() : 1;
+        })
+      );
 
-    // Slot 2: Release(This)
-    this.table.set(baseTableIdx + 2, (thisPtr: number) => {
-      if (!this.memory) return 0;
-      const view = new DataView(this.memory.buffer);
-      const h = view.getUint32(thisPtr + 4, true);
-      const target = this.comObjectMap.get(h);
-      if (!target) return 0;
-      const count = typeof target.Release === "function" ? target.Release() : 0;
-      if (count <= 0) {
-        this.comObjectMap.delete(h);
-      }
-      return count;
-    });
+      // Slot 2: Release(This)
+      this.table.set(
+        baseTableIdx + 2,
+        this.wrapJsAsWasmFunc(1, (thisPtr: number) => {
+          if (!this.memory) return 0;
+          const view = new DataView(this.memory.buffer);
+          const h = view.getUint32(thisPtr + 4, true);
+          const target = this.comObjectMap.get(h);
+          if (!target) return 0;
+          const count = typeof target.Release === "function" ? target.Release() : 0;
+          if (count <= 0) {
+            this.comObjectMap.delete(h);
+          }
+          return count;
+        })
+      );
 
-    // Allocate 12 bytes for vtable: 3 function pointers (indices in __indirect_function_table)
-    const pVtbl = this.allocateMemory(12);
-    const view = new DataView(this.memory.buffer);
-    view.setUint32(pVtbl + 0, baseTableIdx, true);
-    view.setUint32(pVtbl + 4, baseTableIdx + 1, true);
-    view.setUint32(pVtbl + 8, baseTableIdx + 2, true);
+      // Allocate shared 12-byte IUnknown vtable: 3 function pointers (indices in __indirect_function_table)
+      this.comIUnknownVtblPtr = this.allocateMemory(12);
+      const vtblView = new DataView(this.memory.buffer);
+      vtblView.setUint32(this.comIUnknownVtblPtr + 0, baseTableIdx, true);
+      vtblView.setUint32(this.comIUnknownVtblPtr + 4, baseTableIdx + 1, true);
+      vtblView.setUint32(this.comIUnknownVtblPtr + 8, baseTableIdx + 2, true);
+    }
 
     // Allocate 8 bytes for object instance: [pVtbl (4 bytes), handle (4 bytes)]
     const pObj = this.allocateMemory(8);
-    view.setUint32(pObj + 0, pVtbl, true);
+    const view = new DataView(this.memory.buffer);
+    view.setUint32(pObj + 0, this.comIUnknownVtblPtr, true);
     view.setUint32(pObj + 4, handle, true);
 
     return pObj;
@@ -652,6 +676,7 @@ export class Win32WasmRuntime implements BridgeContext {
         "DialogBox",
         "SQLExecDirectA",
         "SQLExecDirect",
+        "CoCreateInstanceEx",
         "Sleep",
       ];
       for (const name of suspendingNames) {
@@ -776,6 +801,7 @@ export class Win32WasmRuntime implements BridgeContext {
     this.hdcMap.clear();
     this.gdiMap.clear();
     this.comObjectMap.clear();
+    this.comIUnknownVtblPtr = 0;
     this.registeredClasses.clear();
     this.classAtoms.clear();
     this.cbtHooks = [];

@@ -262,54 +262,101 @@ class ComRuntime {
     }
 
     // 2. Remote execution via BroadcastChannel / DCOM bus
-    const channelName = serverName.startsWith("broadcast://")
-      ? serverName.replace("broadcast://", "")
-      : serverName.startsWith("tab://")
-      ? `win32-tab-${serverName.replace("tab://", "")}`
-      : "win32-dcom-bus";
+    if (serverName.startsWith("ws://") || serverName.startsWith("wss://")) {
+      return { hr: RPC_E_SERVERUNAVAILABLE, ppv: null };
+    }
+
+    let channelName = "win32-dcom-bus";
+    let targetId: string | undefined;
+    if (serverName.startsWith("broadcast://")) {
+      channelName = serverName.slice("broadcast://".length) || "win32-dcom-bus";
+    } else if (serverName.startsWith("tab://")) {
+      targetId = serverName.slice("tab://".length) || undefined;
+    } else if (serverName && serverName !== "remote") {
+      channelName = serverName;
+    }
 
     const transport = new BroadcastChannelTransport(channelName);
 
     return new Promise<{ hr: HRESULT; ppv: any }>((resolve) => {
       const callId = createGuid();
       let resolved = false;
+      let loopbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = (result: { hr: HRESULT; ppv: any }, keepTransport = false) => {
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(timer);
+        if (loopbackTimer) clearTimeout(loopbackTimer);
+        if (keepTransport) {
+          // Keep listening briefly to release stubs from losing tabs in >2-tab broadcast races
+          const drainTimer = setTimeout(() => unsubscribe(), 500);
+          (drainTimer as any)?.unref?.();
+        } else {
+          unsubscribe();
+          transport.close();
+        }
+        resolve(result);
+      };
 
       const timer = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          unsubscribe();
-          resolve({ hr: RPC_E_SERVERUNAVAILABLE, ppv: null });
-        }
+        finish({ hr: RPC_E_SERVERUNAVAILABLE, ppv: null });
       }, 3000);
 
       const unsubscribe = transport.onMessage((msg: DComMessage) => {
-        if (msg.msgType === "ORPC_ACTIVATE_RETURN" && msg.callId === callId) {
-          if (!resolved) {
-            resolved = true;
-            clearTimeout(timer);
-            unsubscribe();
+        if (msg.msgType !== "ORPC_ACTIVATE_RETURN" || msg.callId !== callId) return;
+        if (resolved) {
+          if (msg.hr === S_OK && msg.ipid) {
+            transport.send({
+              msgType: "ORPC_RELEASE",
+              callId: createGuid(),
+              oid: msg.oid,
+              ipid: msg.ipid,
+            });
+          }
+          return;
+        }
 
-            if (msg.hr === S_OK && msg.oid && msg.ipid) {
-              const proxy = createDComProxy(msg.oid, msg.ipid, transport);
-              if (pResults && pResults.length > 0) {
-                pResults[0].hr = S_OK;
-                pResults[0].pItf = proxy;
-              }
-              resolve({ hr: S_OK, ppv: proxy });
-            } else {
-              resolve({ hr: msg.hr || RPC_E_SERVERUNAVAILABLE, ppv: null });
+        if (msg.hr === S_OK && msg.oid && msg.ipid) {
+          const proxy = createDComProxy(msg.oid, msg.ipid, transport, 5000, true);
+          if (pResults && pResults.length > 0) {
+            const count = Math.min(cmq, pResults.length);
+            for (let i = 0; i < count; i++) {
+              const qi = proxy.QueryInterface(pResults[i].pIID);
+              pResults[i].hr = qi.hr;
+              pResults[i].pItf = qi.ppv;
             }
           }
+          finish({ hr: S_OK, ppv: proxy }, true);
+        } else {
+          finish({ hr: msg.hr || RPC_E_SERVERUNAVAILABLE, ppv: null });
         }
       });
 
-      // Send remote activation broadcast
       transport.send({
         msgType: "ORPC_ACTIVATE",
         callId,
+        senderId: dcomStubManager.endpointId,
+        targetId,
         clsid: clsidNorm,
         riid: IID_IUnknown,
       });
+
+      // Fall back to same-tab loopback only after giving remote tabs a window to reply
+      if (!targetId && dcomStubManager.allowLoopback && channelName === dcomStubManager.channelName) {
+        loopbackTimer = setTimeout(() => {
+          if (!resolved) {
+            transport.send({
+              msgType: "ORPC_ACTIVATE",
+              callId,
+              senderId: dcomStubManager.endpointId,
+              targetId: dcomStubManager.endpointId,
+              clsid: clsidNorm,
+              riid: IID_IUnknown,
+            });
+          }
+        }, 100);
+      }
     });
   }
 

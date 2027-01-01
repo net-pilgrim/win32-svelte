@@ -5,6 +5,7 @@ export type DComMessageType =
   | "ORPC_RETURN"
   | "ORPC_ACTIVATE"
   | "ORPC_ACTIVATE_RETURN"
+  | "ORPC_RELEASE"
   | "OXID_PING"
   | "OXID_PING_ACK";
 
@@ -37,19 +38,14 @@ const inMemoryBuses = new Map<string, Set<(msg: DComMessage) => void>>();
 
 export class BroadcastChannelTransport implements IDComTransport {
   public readonly channelName: string;
-  private bc: any = null;
+  private bc: BroadcastChannel | null = null;
   private listeners = new Set<(msg: DComMessage) => void>();
-  private memoryBusListeners: Set<(msg: DComMessage) => void>;
+  private memoryBusListeners: Set<(msg: DComMessage) => void> | null = null;
 
   constructor(channelName = "win32-dcom-bus") {
     this.channelName = channelName;
 
-    if (!inMemoryBuses.has(channelName)) {
-      inMemoryBuses.set(channelName, new Set());
-    }
-    this.memoryBusListeners = inMemoryBuses.get(channelName)!;
-
-    // Use native BroadcastChannel if supported in environment
+    // Prefer native BroadcastChannel (delivers to other instances in-tab and across tabs)
     if (typeof globalThis.BroadcastChannel !== "undefined") {
       try {
         this.bc = new globalThis.BroadcastChannel(channelName);
@@ -59,6 +55,14 @@ export class BroadcastChannelTransport implements IDComTransport {
       } catch {
         this.bc = null;
       }
+    }
+
+    // Fallback to in-memory bus only when BroadcastChannel is unavailable
+    if (!this.bc) {
+      if (!inMemoryBuses.has(channelName)) {
+        inMemoryBuses.set(channelName, new Set());
+      }
+      this.memoryBusListeners = inMemoryBuses.get(channelName)!;
     }
   }
 
@@ -79,33 +83,41 @@ export class BroadcastChannelTransport implements IDComTransport {
       } catch (err) {
         console.warn("Failed to post message to BroadcastChannel:", err);
       }
+      return;
     }
 
-    // Also dispatch to in-memory listeners across instances/tabs in the same process
-    for (const listener of this.memoryBusListeners) {
-      if (!this.listeners.has(listener)) {
-        try {
-          listener(message);
-        } catch (err) {
-          console.error("Error in DCOM memory bus listener:", err);
+    if (this.memoryBusListeners) {
+      const snapshot = Array.from(this.memoryBusListeners);
+      const ownListeners = new Set(this.listeners);
+      queueMicrotask(() => {
+        for (const listener of snapshot) {
+          if (!ownListeners.has(listener) && this.memoryBusListeners?.has(listener)) {
+            try {
+              listener(message);
+            } catch (err) {
+              console.error("Error in DCOM memory bus listener:", err);
+            }
+          }
         }
-      }
+      });
     }
   }
 
   public onMessage(listener: (message: DComMessage) => void): () => void {
     this.listeners.add(listener);
-    this.memoryBusListeners.add(listener);
+    this.memoryBusListeners?.add(listener);
 
     return () => {
       this.listeners.delete(listener);
-      this.memoryBusListeners.delete(listener);
+      this.memoryBusListeners?.delete(listener);
     };
   }
 
   public close(): void {
-    for (const listener of this.listeners) {
-      this.memoryBusListeners.delete(listener);
+    if (this.memoryBusListeners) {
+      for (const listener of this.listeners) {
+        this.memoryBusListeners.delete(listener);
+      }
     }
     this.listeners.clear();
 

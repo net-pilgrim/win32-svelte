@@ -2,11 +2,10 @@ import {
   type IUnknown,
   type IDispatch,
   type HRESULT,
-  type COSERVERINFO,
+  type GUID,
   S_OK,
   E_NOINTERFACE,
   E_FAIL,
-  RPC_E_SERVERUNAVAILABLE,
   DISPATCH_METHOD,
   DISPATCH_PROPERTYGET,
   DISP_E_MEMBERNOTFOUND,
@@ -33,12 +32,24 @@ export class DComStubManager {
   private oidToIpids = new Map<string, Set<string>>(); // oid -> Set<ipid>
   private transport: IDComTransport;
   private unsubscribe: (() => void) | null = null;
+  private reapTimer: ReturnType<typeof setInterval> | null = null;
+  private stubTtlMs: number;
   public readonly endpointId: string;
+  public allowLoopback = true;
 
-  constructor(transport?: IDComTransport) {
+  public get channelName(): string {
+    return this.transport.channelName;
+  }
+
+  constructor(transport?: IDComTransport, stubTtlMs = 60_000) {
     this.endpointId = createGuid();
     this.transport = transport || new BroadcastChannelTransport();
+    this.stubTtlMs = stubTtlMs;
     this.initListener();
+    if (stubTtlMs > 0) {
+      this.reapTimer = setInterval(() => this.reapStaleStubs(), Math.max(1000, Math.floor(stubTtlMs / 2)));
+      (this.reapTimer as any)?.unref?.();
+    }
   }
 
   private initListener(): void {
@@ -93,15 +104,34 @@ export class DComStubManager {
     return Array.from(this.stubs.values());
   }
 
+  public reapStaleStubs(maxIdleMs = this.stubTtlMs): number {
+    const now = Date.now();
+    let reaped = 0;
+    for (const [ipid, stub] of this.stubs) {
+      if (now - stub.lastPing > maxIdleMs) {
+        this.revokeObject(ipid);
+        if (typeof stub.instance?.Release === "function") {
+          stub.instance.Release();
+        }
+        reaped++;
+      }
+    }
+    return reaped;
+  }
+
   private async handleIncomingMessage(msg: DComMessage): Promise<void> {
     // 1. Activation request from a remote client
     if (msg.msgType === "ORPC_ACTIVATE") {
       if (!msg.clsid) return;
+      if (msg.targetId && msg.targetId !== this.endpointId) return;
+      // Ignore unaddressed broadcasts from our own tab so remote tabs win first
+      if (msg.senderId === this.endpointId && (!this.allowLoopback || msg.targetId !== this.endpointId)) return;
+
       const clsidNorm = comRegistry.CLSIDFromProgID(msg.clsid) || msg.clsid;
 
       // Check if we can activate this class locally
       const { comRuntime } = await import("./runtime");
-      const objResult = comRuntime.createLocalInstance(clsidNorm);
+      const objResult = comRuntime.createLocalInstance(clsidNorm, msg.riid || IID_IUnknown);
 
       if (objResult.hr === S_OK && objResult.ppv) {
         const { oid, ipid } = this.exportObject(objResult.ppv, clsidNorm);
@@ -113,6 +143,14 @@ export class DComStubManager {
           hr: S_OK,
           oid,
           ipid,
+        });
+      } else if (msg.targetId === this.endpointId) {
+        this.transport.send({
+          msgType: "ORPC_ACTIVATE_RETURN",
+          callId: msg.callId,
+          targetId: msg.senderId,
+          senderId: this.endpointId,
+          hr: objResult.hr,
         });
       }
       return;
@@ -137,7 +175,7 @@ export class DComStubManager {
           // IDispatch interface invocation
           const invokeRes = instance.Invoke(method, null, 0, DISPATCH_METHOD | DISPATCH_PROPERTYGET, args);
           if (invokeRes.hr === S_OK) {
-            result = invokeRes.pVarResult;
+            result = await invokeRes.pVarResult;
           } else if (typeof instance[method] === "function") {
             result = await instance[method](...args);
           } else {
@@ -180,21 +218,45 @@ export class DComStubManager {
       return;
     }
 
-    // 3. Keep-alive OXID Ping
+    // 3. Remote object release
+    if (msg.msgType === "ORPC_RELEASE") {
+      if (msg.ipid && this.stubs.has(msg.ipid)) {
+        const stub = this.stubs.get(msg.ipid)!;
+        this.revokeObject(msg.ipid);
+        if (typeof stub.instance?.Release === "function") {
+          stub.instance.Release();
+        }
+      }
+      return;
+    }
+
+    // 4. Keep-alive OXID Ping
     if (msg.msgType === "OXID_PING") {
       if (msg.oid) {
         const ipids = this.oidToIpids.get(msg.oid);
-        if (ipids) {
+        if (ipids && ipids.size > 0) {
           for (const ipid of ipids) {
             const stub = this.stubs.get(ipid);
             if (stub) stub.lastPing = Date.now();
           }
+          this.transport.send({
+            msgType: "OXID_PING_ACK",
+            callId: msg.callId,
+            targetId: msg.senderId,
+            senderId: this.endpointId,
+            oid: msg.oid,
+            hr: S_OK,
+          });
         }
       }
     }
   }
 
   public destroy(): void {
+    if (this.reapTimer) {
+      clearInterval(this.reapTimer);
+      this.reapTimer = null;
+    }
     if (this.unsubscribe) {
       this.unsubscribe();
       this.unsubscribe = null;
@@ -214,12 +276,28 @@ export const dcomStubManager = new DComStubManager();
 export function createDComProxy<T = any>(
   oid: string,
   ipid: string,
-  transport: IDComTransport = new BroadcastChannelTransport(),
-  timeoutMs = 5000
+  transport?: IDComTransport,
+  timeoutMs = 5000,
+  ownsTransport = !transport,
+  pingIntervalMs = 20_000
 ): T {
+  const activeTransport = transport || new BroadcastChannelTransport();
   const pendingCalls = new Map<string, { resolve: (val: any) => void; reject: (err: any) => void; timer: any }>();
 
-  const unsubscribe = transport.onMessage((msg: DComMessage) => {
+  const pingTimer =
+    pingIntervalMs > 0
+      ? setInterval(() => {
+          activeTransport.send({
+            msgType: "OXID_PING",
+            callId: createGuid(),
+            oid,
+            ipid,
+          });
+        }, pingIntervalMs)
+      : null;
+  (pingTimer as any)?.unref?.();
+
+  const unsubscribe = activeTransport.onMessage((msg: DComMessage) => {
     if (msg.msgType === "ORPC_RETURN" && pendingCalls.has(msg.callId)) {
       const call = pendingCalls.get(msg.callId)!;
       pendingCalls.delete(msg.callId);
@@ -243,7 +321,7 @@ export function createDComProxy<T = any>(
 
       pendingCalls.set(callId, { resolve, reject, timer });
 
-      transport.send({
+      activeTransport.send({
         msgType: "ORPC_CALL",
         callId,
         oid,
@@ -254,29 +332,51 @@ export function createDComProxy<T = any>(
     });
   };
 
+  let proxy: any;
   const proxyTarget = {
     _oid: oid,
     _ipid: ipid,
-    QueryInterface: (riid: string) => {
+    QueryInterface: (riid: string | GUID) => {
       if (guidEquals(riid, IID_IUnknown) || guidEquals(riid, IID_IDispatch)) {
-        return { hr: S_OK, ppv: proxyTarget };
+        return { hr: S_OK, ppv: proxy };
       }
       return { hr: E_NOINTERFACE, ppv: null };
     },
     AddRef: () => 1,
     Release: () => {
+      if (pingTimer) clearInterval(pingTimer);
+      activeTransport.send({
+        msgType: "ORPC_RELEASE",
+        callId: createGuid(),
+        oid,
+        ipid,
+      });
+      for (const [, call] of pendingCalls) {
+        clearTimeout(call.timer);
+        call.reject(new Error("DCOM proxy released"));
+      }
+      pendingCalls.clear();
       unsubscribe();
+      if (ownsTransport) {
+        activeTransport.close();
+      }
       return 0;
     },
   };
 
-  return new Proxy(proxyTarget as any, {
+  proxy = new Proxy(proxyTarget as any, {
     get(target, prop, receiver) {
       if (prop in target || typeof prop === "symbol") {
         return Reflect.get(target, prop, receiver);
+      }
+      // Avoid JS Promise thenable traps and sync IDispatch.Invoke duck-typing
+      if (prop === "then" || prop === "catch" || prop === "finally" || prop === "Invoke") {
+        return undefined;
       }
       const methodName = String(prop);
       return (...args: any[]) => sendCall(methodName, args);
     },
   });
+
+  return proxy;
 }

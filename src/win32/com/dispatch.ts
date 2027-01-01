@@ -193,6 +193,9 @@ export function createDispatchProxy<T = any>(dispatch: IDispatch): T {
       if (typeof prop === "symbol" || prop in target) {
         return Reflect.get(target, prop, receiver);
       }
+      if (prop === "then" || prop === "catch" || prop === "finally") {
+        return undefined;
+      }
 
       const propName = String(prop);
 

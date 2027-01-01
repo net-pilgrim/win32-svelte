@@ -157,7 +157,7 @@ export interface IDispatch extends IUnknown {
 // COSERVERINFO for DCOM
 export interface COSERVERINFO {
   dwReserved1?: number;
-  pwszName: string; // e.g. "local", "tab://<tabId>", "broadcast://<channel>", "ws://<host>:<port>"
+  pwszName: string; // e.g. "local", "tab://<endpointId>", "broadcast://<channel>"
   pAuthInfo?: any;
   dwReserved2?: number;
 }
